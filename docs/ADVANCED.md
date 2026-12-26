@@ -19,6 +19,16 @@ When the model finishes, you may revise the text before choosing:
 
 If a text or its result does not fit in the model's memory, the result shows a warning and the button says **Replace anyway**. With the usual 4,096 tokens this starts at roughly 6,000 to 8,000 characters for Rephrase, which has to write everything again. Compare the result with your text, select a shorter part, or raise the limit on the server (see Chat below).
 
+## Reply
+
+Select a message you received and choose **Reply** on the wheel, in the command window, or under a summary. The card lists the questions and requests in the message, in the sender's own words. Type what you want to say in a few words and press Enter, for example `kochi is fixed today surat by 27 dec`. The draft has your answer in correct English, and each question you did not answer with a marked gap such as `[name]`. Leave the box empty to get only the questions with gaps.
+
+- A reply can only be copied. It never replaces the message you selected. Ctrl+Enter copies it.
+- The pencil goes back to change what you want to say. The chat button takes the message and the draft into Chat, for a longer or freer answer.
+- The model never sees the message itself, only your words and one question at a time. In tests a small local model that saw the whole message copied it back or made promises nobody had given.
+- Questions are found with simple rules for English, so an unusual request can be missed. Read the message before you send. The greeting and your name are taken from the message when it has them; check them if it was written to somebody else.
+- If you change the instruction of Reply on the Actions page, it runs like any other action, without the card.
+
 ## Scratchpad and history
 
 Scratchpad lets you type/paste any text without using global selection, choose an action, customize an instruction and transform it. History lists saved results, 20 on a page. Click one (or press Enter) to open a pane with the full result, the original and how it was made. Drag its edge to resize it; the close button or Esc closes it. The status filter runs in SQL. Text search covers **every saved entry**; because content is encrypted it cannot use a database index, so it decrypts in small batches on a background thread, shows progress, and keeps nothing readable afterwards. The underlying SQLite database retains all entries unless deleted.

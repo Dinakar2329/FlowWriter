@@ -12,8 +12,9 @@ from PySide6.QtWidgets import (
     QCheckBox, QStackedWidget, QKeySequenceEdit, QApplication, QBoxLayout,
 )
 from . import shortcuts
+from .chat import Message
 from .domain import (Action, Provider, DEFAULT_EXCLUDED_TITLES, MAX_ACTIONS_PER_FACE, RECOMMENDED_PROMPTS,
-                     make_id, normalized_base_url)
+                     REPLY_ACTION, REPLY_NOTE, make_id, normalized_base_url)
 from .history_ui import RecordView
 from .labels import CUT_WARNING, METRIC_CAPTIONS, STATUS_ORDER, clock_text, day_text, status_label
 from .lists import Row, RowList, RowPainter, StateRowPainter, TextRowPainter
@@ -246,8 +247,8 @@ class MainWindow(QMainWindow):
             (self.chat.wide_list if self.chat.browser.isVisible() else self.chat.input).setFocus()
         if index in (0, 1):
             self.refresh()
-        if index == 3:
-            self.load_actions()
+        if index == 3 and not self._action_unsaved():
+            self.load_actions()  # never throw away edits that are not saved yet
         if index == 4 and not self._provider_dirty:
             self.load_profiles()  # never throw away edits that are not saved yet
         if index == 5:
@@ -570,7 +571,7 @@ class MainWindow(QMainWindow):
         new.clicked.connect(self.new_action)
         self.actions_layout.addLayout(page_heading("Actions", "The tools on your wheel and in the command window.", new))
         self.action_list = RowList(RowPainter, "Actions")
-        self.action_list.currentItemChanged.connect(self.action_selected)
+        self.action_list.currentItemChanged.connect(self._action_picked)
         form, below = self._editor_columns(self.action_list, self.actions_layout, "actions")
         form.addWidget(label("Name", "fieldLabel"))
         self.action_name = QLineEdit()
@@ -593,6 +594,10 @@ class MainWindow(QMainWindow):
         self.action_prompt.setMinimumHeight(180)
         BottomFade(self.action_prompt, "field")
         form.addWidget(self.action_prompt, 1)
+        self.action_note = label("With this instruction, Reply opens a card that shows what a message asks. "
+                                 "With your own instruction it runs like any other action.", "muted", True)
+        self.action_note.hide()
+        form.addWidget(self.action_note)
         side = label("Side of the wheel", "fieldLabel")
         side.setContentsMargins(0, 6, 0, 0)
         form.addWidget(side)
@@ -613,6 +618,8 @@ class MainWindow(QMainWindow):
         foot.addWidget(save)
         below.addLayout(foot)
         self._actions_cache = []
+        self._action_id = None          # the action in the form; None for a new one
+        self._action_filled = self._action_form()
 
     def _make_providers(self):
         new = button("Add provider", icon_name="plus")
@@ -897,7 +904,8 @@ class MainWindow(QMainWindow):
         previous = self.scratch_action.currentData()
         self.scratch_action.clear()
         for action in self.store.actions():
-            self.scratch_action.addItem(action.name, action.id)
+            if action.prompt != REPLY_ACTION[1]:        # that one works on a message selected in another app
+                self.scratch_action.addItem(action.name, action.id)
         ix = self.scratch_action.findData(previous)
         self.scratch_action.setCurrentIndex(max(ix, 0))
 
@@ -954,7 +962,7 @@ class MainWindow(QMainWindow):
 
     def load_actions(self):
         self._actions_cache = self.store.actions()
-        selected = self.action_list.current_key()
+        selected = self._action_id
         rows = []
         for face, title in enumerate(("Front of wheel", "Back of wheel")):
             group = [a for a in self._actions_cache if a.face == face]
@@ -969,11 +977,40 @@ class MainWindow(QMainWindow):
         self.reload_scratch_actions()
 
     def _current_action(self):
-        """The saved action that is selected, or None while a new one is being written."""
-        key = self.action_list.current_key()
-        return next((a for a in self._actions_cache if a.id == key), None)
+        """The saved action in the form, or None while a new one is being written."""
+        return next((a for a in self._actions_cache if a.id == self._action_id), None)
+
+    def _action_form(self):
+        return self.action_name.text(), self.action_prompt.toPlainText(), self.action_face.currentIndex()
+
+    def _action_unsaved(self) -> bool:
+        return self._action_form() != self._action_filled
+
+    def _confirm_discard_action(self) -> bool:
+        if not self._action_unsaved():
+            return True
+        name = self.action_name.text().strip() or "this action"
+        return MessageBox.question(self, "Unsaved changes", f"Discard the changes you made to {name}?",
+                                   MessageBox.Yes | MessageBox.No, MessageBox.No) == MessageBox.Yes
+
+    def _action_picked(self, *_args):
+        """The user chose another action; do not silently drop unsaved edits."""
+        if self.action_list.current_key() in (None, self._action_id):
+            return
+        if not self._confirm_discard_action():
+            # Go back once this change has finished, or the list would keep the new row highlighted.
+            QTimer.singleShot(0, self._reselect_action)
+            return
+        self.action_selected()
+
+    def _reselect_action(self):
+        self.action_list.blockSignals(True)
+        if self._action_id is None or not self.action_list.select(self._action_id):
+            self.action_list.setCurrentRow(-1)
+        self.action_list.blockSignals(False)
 
     def action_selected(self, *_args):
+        self._action_id = self.action_list.current_key()
         item = self._current_action()
         self.action_delete.setEnabled(item is not None)
         if item is None:
@@ -981,6 +1018,8 @@ class MainWindow(QMainWindow):
         self.action_name.setText(item.name)
         self.action_prompt.setPlainText(item.prompt)
         self.action_face.setCurrentIndex(item.face)
+        self.action_note.setVisible(item.id == "built-in-reply")
+        self._action_filled = self._action_form()
         tested = RECOMMENDED_PROMPTS.get(item.id)
         saved = self.store.get_pref("previous_prompt:" + item.id)
         self.action_swap.setVisible(bool(tested and (item.prompt != tested or saved)))
@@ -997,22 +1036,33 @@ class MainWindow(QMainWindow):
         if item is None:
             return
         tested, key = RECOMMENDED_PROMPTS[item.id], "previous_prompt:" + item.id
+        name, shown, face = self._action_form()
         if item.prompt == tested:
+            if shown != self._action_filled[1] and not self._confirm_discard_action():
+                return
             prompt = self.store.get_pref(key)
         else:
             prompt = tested
             # Keep what the editor shows, so edits that were not saved yet are not lost either.
-            self.store.set_pref(key, self.action_prompt.toPlainText().strip() or item.prompt)
+            self.store.set_pref(key, shown.strip() or item.prompt)
         self.store.save_action(replace(item, prompt=prompt))
         self.load_actions()
+        self.action_name.setText(name)              # only the instruction was switched; these may not be saved yet
+        self.action_face.setCurrentIndex(face)
         self.action_changed.emit()
 
     def new_action(self):
-        self.action_list.setCurrentRow(-1)
+        if not self._confirm_discard_action():
+            return
+        self._action_id = None
+        self._reselect_action()
+        self.action_delete.setEnabled(False)
+        self.action_note.hide()
         self.action_swap.hide()
         self.action_name.clear()
         self.action_prompt.clear()
         self.action_face.setCurrentIndex(0)
+        self._action_filled = self._action_form()
         self.action_name.setFocus()
 
     def save_action(self):
@@ -1030,8 +1080,8 @@ class MainWindow(QMainWindow):
             return
         position = old.position if old and old.face == face else count
         self.store.save_action(Action(action_id, name, prompt, face, position))
+        self._action_id = action_id
         self.load_actions()
-        self.action_list.select(action_id)
         self.action_changed.emit()
 
     def delete_action(self):
@@ -1428,6 +1478,9 @@ class MainWindow(QMainWindow):
 
     def reuse_history(self, record):
         """Put an earlier text back in the Scratchpad with the same action."""
+        if record["instruction"].startswith(REPLY_NOTE):        # a reply is about a message, so it goes to Chat
+            self.open_chat([Message("source", record["input_text"], record["source_app"])], style="email")
+            return
         self.navigate(2)
         self.scratch_input.setPlainText(record["input_text"])
         index = self.scratch_action.findText(record["action"])

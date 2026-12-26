@@ -17,7 +17,7 @@ from .icons import action_tile, icon, tile
 from .insights import split_source
 from .labels import CUT_WARNING
 from .lists import Row, RowList, RowPainter, lifted
-from .overlay import mark_changes, result_status
+from .overlay import gap_places, mark_changes, reply_status, result_status
 from .radial import screen_bounds
 from .reading import PlainCopy, SummaryView
 from .theme import theme
@@ -28,6 +28,7 @@ ABOUT = {
     "prompt": "Turn a rough idea into a clear AI prompt", "professional": "A crisp work tone",
     "concise": "Say it in fewer words", "fix grammar": "Grammar and spelling only",
     "bulletize": "Turn text into points", "friendly": "A warmer tone", "expand": "Fuller sentences",
+    "reply": "Draft an answer to this message",
     "executive": "A short brief for a busy reader", "code / tech": "Clear technical wording",
 }
 # name, what it is for, tile, page number, shown before anything is typed
@@ -133,6 +134,7 @@ class CommandWindow(QWidget):
     page_requested = Signal(int)
     chat_requested = Signal(str)        # a new chat about the selected text, with this question if any
     continue_requested = Signal(str)    # take this result into a chat
+    reply_requested = Signal()          # answer the message that was summarized
     approved = Signal(str)
     copied = Signal(str)
     retry_requested = Signal()
@@ -149,6 +151,8 @@ class CommandWindow(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.ClickFocus)
         self._state = "list"            # list | loading | streaming | result | error
+        self._reply = False             # the result answers the selected message, so it is never put in its place
+        self._latency: int | None = None
         self._context: SelectionContext | None = None
         self._note = ""
         self._actions: list = []
@@ -272,7 +276,8 @@ class CommandWindow(QWidget):
         column = QVBoxLayout()
         column.setContentsMargins(22, 14, 10, 8)
         column.setSpacing(6)
-        column.addWidget(label(heading, "eyebrow"))
+        box.heading = label(heading, "eyebrow")
+        column.addWidget(box.heading)
         box.setAcceptRichText(False)
         box.setTabChangesFocus(True)
         box.setAccessibleName(heading)
@@ -296,6 +301,7 @@ class CommandWindow(QWidget):
         row.addWidget(line)
         self.preview_box = PlainCopy()
         self.preview_box.setObjectName("reading")
+        self.preview_box.textChanged.connect(self._mark_gaps)
         row.addLayout(self._text_area("Result", self.preview_box), 100)
         return page
 
@@ -313,6 +319,9 @@ class CommandWindow(QWidget):
         self.chat_btn.setToolTip("Continue in chat (Ctrl+J)")
         self.chat_btn.setAccessibleName("Continue in chat")
         self.chat_btn.clicked.connect(self._continue)
+        self.reply_btn = KeyButton("Reply")
+        self.reply_btn.setToolTip("Draft an answer to this message")
+        self.reply_btn.clicked.connect(self._answer)
         self.again_btn = KeyButton("Try again")
         self.again_btn.clicked.connect(self.retry_requested)
         self.copy_btn = KeyButton("Copy")
@@ -323,7 +332,7 @@ class CommandWindow(QWidget):
         self.run_btn.clicked.connect(self._run_current)
         self.cancel_btn = KeyButton("Close", "Esc")
         self.cancel_btn.clicked.connect(self.dismiss)
-        for control in (self.chat_btn, self.again_btn, self.copy_btn, self.primary_btn, self.run_btn, self.cancel_btn):
+        for control in (self.chat_btn, self.reply_btn, self.again_btn, self.copy_btn, self.primary_btn, self.run_btn, self.cancel_btn):
             row.addWidget(control)
         return bar
 
@@ -421,6 +430,10 @@ class CommandWindow(QWidget):
         if self._state == "result":
             self.continue_requested.emit(self.result_text())
 
+    def _answer(self) -> None:
+        if self._state == "result":
+            self.reply_requested.emit()
+
     def _go(self, page: int) -> None:
         self.hide()
         self.page_requested.emit(page)
@@ -442,7 +455,8 @@ class CommandWindow(QWidget):
         self.show_changes.setVisible(changes)
         self.error_label.setVisible(error)
         self.chat_btn.setVisible(result)
-        self.copy_btn.setVisible(result)
+        self.reply_btn.setVisible(result and page == 2)
+        self.copy_btn.setVisible(result and not self._reply)
         self.primary_btn.setVisible(result)
         self.again_btn.setVisible(result or again)
         self.run_btn.setVisible(run)
@@ -489,15 +503,17 @@ class CommandWindow(QWidget):
         area = self.summary_view if self._page == 2 else self.preview_box
         area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
 
-    def show_result(self, text: str, source: str = "", latency_ms: int | None = None, cut: bool = False) -> None:
-        self._state = "result"
+    def show_result(self, text: str, source: str = "", latency_ms: int | None = None, cut: bool = False, reply: bool = False) -> None:
+        self._state, self._reply, self._latency = "result", reply, latency_ms
+        self.original_box.heading.setText("Message" if reply else "Your text")
         self.preview_box.setReadOnly(False)
         self._set_text(text)
         status, self._places = result_status(self._name, source, text, latency_ms)
         self.status_label.setText(status + (". Check names and dates." if self._page == 2 else ""))
         self._mark()
+        self._mark_gaps()
         self.primary_btn.setEnabled(True)
-        self.primary_btn.setText("Replace anyway" if cut else "Replace")
+        self.primary_btn.setText("Copy" if reply else "Replace anyway" if cut else "Replace")
         self.primary_btn.updateGeometry()
         self.error_label.setText(CUT_WARNING)
         self._show_parts(self._page, result=True, changes=bool(self._places), error=cut)
@@ -505,11 +521,11 @@ class CommandWindow(QWidget):
         self._present()
         self.setFocus()
 
-    def show_finished(self, name: str, text: str, source: str, cut: bool = False) -> None:
+    def show_finished(self, name: str, text: str, source: str, cut: bool = False, reply: bool = False) -> None:
         """Take over a finished result from the small card."""
         self._set_title(name)
         self.original_box.setPlainText(source)
-        self.show_result(text, source, cut=cut)
+        self.show_result(text, source, cut=cut, reply=reply)
 
     def show_replace_failed(self, reason: str = "", retry: bool = False) -> None:
         self.status_label.setText("Not replaced")
@@ -543,6 +559,13 @@ class CommandWindow(QWidget):
     def _mark(self, *_args) -> None:
         mark_changes(self.preview_box, self._places if self.show_changes.isChecked() else [])
 
+    def _mark_gaps(self) -> None:
+        """Show what is still to be filled in, also while the user is filling it in."""
+        if self._state == "result" and self._reply:
+            text = self.preview_box.toPlainText()
+            mark_changes(self.preview_box, gap_places(text))
+            self.status_label.setText(reply_status(text, self._latency))
+
     def _scroll_to_top(self) -> None:
         for area in (self.preview_box, self.original_box, self.summary_view):
             area.verticalScrollBar().setValue(0)
@@ -554,7 +577,9 @@ class CommandWindow(QWidget):
             self.hide()
 
     def _replace(self) -> None:
-        if self._state == "result" and self.primary_btn.isEnabled() and self.result_text().strip():
+        if self._reply:
+            self._copy()
+        elif self._state == "result" and self.primary_btn.isEnabled() and self.result_text().strip():
             self.approved.emit(self.result_text())
 
     def back(self) -> None:

@@ -8,8 +8,8 @@ from PySide6.QtCore import QObject, Signal, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from PySide6.QtGui import QAction
-from . import shortcuts
-from .domain import SelectionContext, Provider, DEFAULT_EXCLUDED_TITLES, SUMMARIZE_PROMPT
+from . import reply, shortcuts
+from .domain import SelectionContext, Provider, DEFAULT_EXCLUDED_TITLES, REPHRASE_PROMPT, REPLY_ACTION, REPLY_NOTE, SUMMARIZE_PROMPT
 from .provider import ChatClient, ProviderError, RequestCancelled, MAX_INPUT_CHARS
 from .selection import ClipboardError, SelectionBridge
 from .radial import RadialMenuWindow
@@ -62,6 +62,8 @@ class Controller(QObject):
         self.pending_history_id: int | None = None
         self.pending_output = ""
         self.pending_cut = False
+        self.incoming = reply.read("")   # the message a reply is being written to
+        self.reply_note = ""             # what the user wants to answer
         self.request_id = 0
         self.cancel_event = threading.Event()
         self.threads: list[threading.Thread] = []
@@ -103,10 +105,13 @@ class Controller(QObject):
         self.radial.action_selected.connect(self._run_from_selection)
         self.radial.custom_prompt_requested.connect(self._open_custom)
         self.card.custom_submitted.connect(lambda prompt: self._run_from_selection("Custom", prompt))
+        self.card.reply_submitted.connect(self._write_reply)
+        self.card.note_requested.connect(self._change_reply)
         self.card.full_view_requested.connect(self._open_full_view)
         self.command.action_chosen.connect(lambda label, prompt: self._run_from_selection(label, prompt, self.command))
         self.command.page_requested.connect(self.open_dashboard)
         self.command.chat_requested.connect(self._chat_about_selection)
+        self.command.reply_requested.connect(self._open_reply)
         for view in (self.card, self.command):
             view.approved.connect(self._attempt_replace)
             view.copied.connect(self._copy_result)
@@ -309,7 +314,8 @@ class Controller(QObject):
         self.card.hide()
         self.view = self.command
         self.command.set_context(self.context, self.store.actions(), self.store.active_profile().model)
-        self.command.show_finished((self.pending_action or ("Custom", ""))[0], text, self.pending_text, self.pending_cut)
+        self.command.show_finished((self.pending_action or ("Custom", ""))[0], text, self.pending_text, self.pending_cut,
+                                   self._is_reply)
 
     def _open_chat(self, messages=None, text="", style=None):
         if not self._closed:
@@ -327,17 +333,53 @@ class Controller(QObject):
         """Take a finished result into a chat, so it can be changed by asking."""
         label, instruction = self.pending_action or ("Custom", "")
         asked = " ".join(instruction.split()) if label == "Custom" else f"{label} this."
+        if self._is_reply:
+            asked = " ".join(f"Help me reply. {self.reply_note}".split())
         messages = [*self._selected(), Message("user", asked), Message("assistant", result)]
         self.cancel_current()
         self.view.hide()
-        self._open_chat(messages)
+        self._open_chat(messages, style="email" if self._is_reply else None)
+
+    def _forget_result(self):
+        """A new question to the user begins. Closing it must not change the record of the result before it."""
+        self.cancel_current()
+        self.pending_history_id, self.pending_output, self.pending_action = None, "", None
+        self.view = self.card
+
+    # -- replies -----------------------------------------------------------------------
+    @property
+    def _is_reply(self) -> bool:
+        return bool(self.pending_action) and self.pending_mode == "selection" and self.pending_action[1] == REPLY_ACTION[1]
+
+    def _open_reply(self, note: str = ""):
+        """Show what the selected message asks, and ask what to answer."""
+        if self.context is None:
+            return
+        self._forget_result()
+        self.command.hide()
+        self.incoming = reply.read(self.context.text)
+        self.card.show_reply(self.last_anchor, self.incoming.sender, self.incoming.asks, note)
+
+    def _write_reply(self, note: str):
+        if self.context is not None:
+            self.reply_note = note
+            self._start_request(*REPLY_ACTION, self.context.text, "selection")
+
+    def _change_reply(self):
+        self.store.update_history(self.pending_history_id, "rejected", self.card.result_text())
+        self._open_reply(self.reply_note)
+        self.dashboard.refresh()
 
     def _open_custom(self):
         if self.context:
+            self._forget_result()
             self.card.show_custom_prompt_mode(self.last_anchor)
 
     def _run_from_selection(self, label: str, instruction: str, view=None):
         if self.context is None:
+            return
+        if instruction == REPLY_ACTION[1]:      # an instruction of the user's own runs like any other action
+            self._open_reply()
             return
         if view is None:        # from the wheel: a summary needs the room of the larger window
             view = self.command if label.strip().casefold() == "summarize" else self.card
@@ -394,14 +436,20 @@ class Controller(QObject):
                 gate["think"] = now
                 events.thinking.emit(rid)
 
+        incoming, note = (self.incoming, self.reply_note) if self._is_reply else (None, "")
+
+        def write_reply(options):
+            return reply.draft(
+                incoming, note, on_body=on_delta,
+                correct=lambda words: self.client.generate(profile, key, REPHRASE_PROMPT, words, **options),
+                ask_model=lambda messages: self.client.chat(profile, key, messages, cancel=cancel, on_thinking=on_thinking))
+
         def work():
             cut = threading.Event()
+            options = {"cancel": cancel, "on_thinking": on_thinking, "on_cut": cut.set, **({"vary": True} if vary else {})}
             try:
-                output = self.client.generate(
-                    profile, key, instruction, text,
-                    on_delta=on_delta, cancel=cancel, on_thinking=on_thinking, on_cut=cut.set,
-                    **({"vary": True} if vary else {}),
-                )
+                output = write_reply(options) if incoming else self.client.generate(
+                    profile, key, instruction, text, on_delta=on_delta, **options)
                 events.succeeded.emit(rid, output, int((time.monotonic()-started)*1000), cut.is_set())
             except RequestCancelled:
                 pass
@@ -457,15 +505,20 @@ class Controller(QObject):
         self.pending_output, self.pending_cut = output, cut
         self.pending_history_id = self.store.log_action(
             action, source_app=(self.context.app_name if self.pending_mode == "selection" and self.context else "Scratchpad"),
-            provider_name=profile.name, model=profile.model, instruction=instruction,
+            provider_name=profile.name, model=profile.model, instruction=self._instruction_to_log(),
             input_text=self.pending_text, output_text=output, status="generated",
             latency_ms=latency_ms,
         )
         if self.pending_mode == "selection":
-            self.view.show_result(output, self.pending_text, latency_ms, cut)
+            self.view.show_result(output, self.pending_text, latency_ms, cut, self._is_reply)
             self.dashboard.refresh()
         else:
             self.dashboard.scratch_complete(output, cut)  # refreshes the dashboard itself
+
+    def _instruction_to_log(self) -> str:
+        if self._is_reply:
+            return REPLY_NOTE + (self.reply_note or "none given")
+        return self.pending_action[1] if self.pending_action else ""
 
     def _on_failure(self, rid: int, message: str, error_code: str):
         if rid != self.request_id or self.cancel_event.is_set():
@@ -477,7 +530,7 @@ class Controller(QObject):
         profile = self.pending_profile or self.store.active_profile()
         self.store.log_action(
             action, source_app=self.context.app_name if self.context else "Scratchpad",
-            provider_name=profile.name, model=profile.model, instruction=instruction,
+            provider_name=profile.name, model=profile.model, instruction=self._instruction_to_log(),
             input_text=self.pending_text[:MAX_INPUT_CHARS], output_text="", status="failed", error_type=error_code,
         )
         if self.pending_mode == "selection":
@@ -503,7 +556,7 @@ class Controller(QObject):
             self.dashboard.refresh()
 
     def _attempt_replace(self, new_text: str):
-        if self.pending_mode != "selection" or self.context is None or self.selection is None:
+        if self.pending_mode != "selection" or self.context is None or self.selection is None or self._is_reply:
             self.view.show_replace_failed()
             return
         # The result window may hold focus. Hide before trying to restore target.
@@ -602,11 +655,11 @@ class Controller(QObject):
 
     def cancel_current(self):
         if self.inflight and self.pending_action and self.pending_profile:
-            action, instruction = self.pending_action
+            action = self.pending_action[0]
             self.store.log_action(
                 action, source_app=self.pending_source_name,
                 provider_name=self.pending_profile.name, model=self.pending_profile.model,
-                instruction=instruction, input_text=self.pending_text,
+                instruction=self._instruction_to_log(), input_text=self.pending_text,
                 output_text="", status="cancelled",
                 latency_ms=int((time.monotonic() - self.pending_start) * 1000),
             )

@@ -19,7 +19,8 @@ An open-source, local-first desktop writing assistant. Hold a key and drag-selec
 - **Command window** on a global key: find any action by name, or type your own instruction.
 - **Chat** with your own model: ask a question, get help with a reply, or continue from a finished result. It sees the text you selected, marks gaps you still have to fill, and tells you when a chat gets too long for the model.
 - **Radial action wheel** on any selected text. Two faces of up to 8 actions each, with a custom prompt in the centre.
-- **Prompt action** on the front face that turns a rough idea into a structured prompt (Role, Task, Context, Requirements, Output format). The default wheel has six slices per face.
+- **Prompt action** on the front face that turns a rough idea into a structured prompt (Role, Task, Context, Requirements, Output format). The default wheel has seven slices in front and six at the back.
+- **Reply** shows what a message asks, takes a few words from you and drafts the answer. Questions you did not answer stay in the draft as marked gaps.
 - **Any model.** Works with any OpenAI-compatible `/chat/completions` endpoint: Ollama, LM Studio, vLLM or a hosted API. The model name is never hard-coded. Streaming and reasoning models are supported.
 - **Review before you apply.** Edit the result, then replace, copy or discard. Nothing changes until you approve.
 - **Private by default.** History is encrypted on your device, API keys live in the OS keychain, and there is no telemetry. A private mode stops new history and chats from being saved.

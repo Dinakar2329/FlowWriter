@@ -18,6 +18,7 @@ from .insights import split_source
 from .labels import clock_text, day_text, when
 from .lists import Row, RowList, RowPainter
 from .reading import FlowText
+from .reply import GAP
 from .theme import theme
 
 # What each starter puts in the box, and the style it is for.
@@ -31,7 +32,6 @@ WAITING = {"waiting": "Waiting for the model…", "slow": "The model may be load
            "thinking": "Thinking…"}
 ENDED = {STOPPED: "You stopped this answer.", FAILED: "This answer was interrupted, so it is not complete.",
          CUT: "The model ran out of room here, so this answer is not complete."}
-GAP = re.compile(r"\[[^\[\]\n]{2,80}\]")
 GREETING = re.compile(r"(hi|hello|hey|dear|good (morning|afternoon|evening))\b[^\n.!?]{0,40}[,!]?[ \t]*(\n|$)", re.IGNORECASE)
 
 

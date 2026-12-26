@@ -198,12 +198,12 @@ def test_provider_keep_alive_can_be_enabled_and_disabled_in_the_form(dashboard):
     assert not dashboard.store.active_profile().keep_alive
 
 
-def test_default_wheel_displays_six_slices_on_each_face(dashboard):
+def test_default_wheel_shows_every_action_of_each_side(dashboard):
     from flowwriter.radial import RadialMenuWindow
 
     wheel = RadialMenuWindow()
     wheel.set_actions(dashboard.store.actions())
-    assert [s.label for s in wheel.active_slices] == ["Summarize", "Rephrase", "Refine", "Prompt", "Professional", "Concise"]
+    assert [s.label for s in wheel.active_slices] == ["Summarize", "Rephrase", "Refine", "Prompt", "Professional", "Concise", "Reply"]
     wheel.is_back_face = True
     assert len(wheel.active_slices) == 6
 
@@ -478,6 +478,88 @@ def test_saving_and_deleting_touch_the_selected_action_and_no_other(dashboard, q
     dashboard.action_prompt.setPlainText("Use capitals.")
     dashboard.save_action()
     assert dashboard.action_name.text() == "Shout" and len(dashboard.store.actions()) == len(before)
+
+
+def answers(monkeypatch, *replies):
+    """Answer the questions the app asks, in order. Returns what was asked."""
+    from flowwriter.dialogs import MessageBox
+    asked, left = [], list(replies)
+    monkeypatch.setattr(MessageBox, "question", classmethod(
+        lambda cls, *a, **k: asked.append(a[2]) or (MessageBox.Yes if left.pop(0) else MessageBox.No)))
+    return asked
+
+
+def test_unsaved_action_edits_survive_leaving_the_page(dashboard, monkeypatch):
+    asked = answers(monkeypatch)
+    dashboard.navigate(3)
+    dashboard.action_list.select("built-in-1")
+    dashboard.action_name.setText("My rephrase")
+    dashboard.action_prompt.setPlainText("My unsaved words")
+    dashboard.action_face.setCurrentIndex(1)
+    dashboard.navigate(0)
+    dashboard.navigate(3)
+    assert dashboard._action_form() == ("My rephrase", "My unsaved words", 1) and dashboard.action_list.current_key() == "built-in-1"
+    dashboard.save_action()
+    saved = next(a for a in dashboard.store.actions() if a.id == "built-in-1")
+    assert (saved.name, saved.prompt, saved.face) == ("My rephrase", "My unsaved words", 1)
+    dashboard.navigate(0)
+    dashboard.navigate(3)                                        # saved now, so nothing is asked and the list is read again
+    dashboard.action_list.select("built-in-2")
+    assert asked == [] and dashboard.action_name.text() == "Refine"
+
+
+def test_a_half_written_new_action_survives_leaving_the_page(dashboard, monkeypatch):
+    asked = answers(monkeypatch, False, True)
+    dashboard.navigate(3)
+    before = len(dashboard.store.actions())
+    dashboard.new_action()
+    dashboard.action_prompt.setPlainText("Half an idea")
+    dashboard.navigate(0)
+    dashboard.navigate(3)
+    assert dashboard.action_prompt.toPlainText() == "Half an idea" and dashboard.action_list.current_key() is None
+    assert not dashboard.action_delete.isEnabled()
+    dashboard.action_list.select("built-in-1")                   # "No": stay with the new one
+    wait_until(lambda: dashboard.action_list.current_key() is None)
+    assert dashboard.action_prompt.toPlainText() == "Half an idea"
+    dashboard.action_name.setText("Idea")
+    dashboard.save_action()
+    assert len(dashboard.store.actions()) == before + 1
+    dashboard.action_name.setText("Other")
+    dashboard.new_action()                                      # "Yes": start again
+    assert dashboard._action_form() == ("", "", 0)
+    assert asked == ["Discard the changes you made to this action?", "Discard the changes you made to Other?"]
+
+
+def test_choosing_another_action_asks_before_dropping_edits(dashboard, monkeypatch):
+    asked = answers(monkeypatch, False, True)
+    dashboard.navigate(3)
+    dashboard.action_list.select("built-in-1")
+    dashboard.action_prompt.setPlainText("Mine")
+    dashboard.action_list.select("built-in-2")
+    wait_until(lambda: dashboard.action_list.current_key() == "built-in-1")
+    assert dashboard.action_prompt.toPlainText() == "Mine" and len(asked) == 1
+    dashboard.action_list.select("built-in-2")
+    assert dashboard.action_name.text() == "Refine" and len(asked) == 2 and not dashboard._action_unsaved()
+
+
+def test_switching_the_instruction_keeps_other_unsaved_edits(dashboard, monkeypatch):
+    from flowwriter.domain import RECOMMENDED_PROMPTS
+    asked = answers(monkeypatch, False)
+    dashboard.navigate(3)
+    dashboard.action_list.select("built-in-1")
+    dashboard.action_prompt.setPlainText("Mine")
+    dashboard.save_action()
+    dashboard.action_name.setText("Polish")
+    dashboard.action_prompt.setPlainText("Mine, better")
+    dashboard.swap_instruction()
+    assert dashboard.action_name.text() == "Polish" and dashboard._action_unsaved()
+    assert dashboard.action_prompt.toPlainText() == RECOMMENDED_PROMPTS["built-in-1"]
+    dashboard.action_prompt.setPlainText("Changed again")
+    dashboard.swap_instruction()                                # "No": the edited words stay
+    assert len(asked) == 1 and dashboard.action_prompt.toPlainText() == "Changed again"
+    dashboard.action_prompt.setPlainText(RECOMMENDED_PROMPTS["built-in-1"])
+    dashboard.swap_instruction()
+    assert dashboard.action_prompt.toPlainText() == "Mine, better" and dashboard.action_name.text() == "Polish"
 
 
 def test_choosing_a_provider_shows_it_without_using_it_and_protects_edits(dashboard, qt_app, monkeypatch):

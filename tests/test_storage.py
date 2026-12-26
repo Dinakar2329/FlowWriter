@@ -204,7 +204,7 @@ def test_prompt_replaces_improve_on_both_new_and_existing_databases(tmp_path):
         store = Store(path, None)
         front = [a for a in store.actions() if a.face == 0]
         back = [a for a in store.actions() if a.face == 1]
-        assert [a.name for a in front] == ["Summarize", "Rephrase", "Refine", "Prompt", "Professional", "Concise"]
+        assert [a.name for a in front] == ["Summarize", "Rephrase", "Refine", "Prompt", "Professional", "Concise", "Reply"]
         assert [a.name for a in back] == ["Fix Grammar", "Bulletize", "Friendly", "Expand", "Executive", "Code / Tech"]
         assert "## Output format" in front[3].prompt
         assert not store.profiles()[0].keep_alive

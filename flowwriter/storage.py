@@ -8,7 +8,7 @@ import threading
 from typing import Any
 from cryptography.fernet import Fernet, InvalidToken
 from .chat import Chat, Message
-from .domain import Action, Provider, PROMPT_ACTION, RECOMMENDED_PROMPTS, make_id
+from .domain import Action, MAX_ACTIONS_PER_FACE, Provider, PROMPT_ACTION, RECOMMENDED_PROMPTS, REPLY_ACTION, make_id
 from .insights import InsightRecord
 
 SCHEMA_VERSION = 3
@@ -144,6 +144,7 @@ class Store:
                 self.conn.execute("PRAGMA user_version=3")
         # New tables only, so the version stays at 3 and an earlier FlowWriter can still open this file.
         self.conn.executescript("""
+            CREATE TABLE IF NOT EXISTS preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS chats (
               id INTEGER PRIMARY KEY AUTOINCREMENT, updated_at TEXT NOT NULL,
               style TEXT NOT NULL DEFAULT 'general', title_enc BLOB NOT NULL
@@ -161,6 +162,23 @@ class Store:
             for action_id, prompt in earlier + SUPERSEDED_PROMPTS:
                 self.conn.execute("UPDATE actions SET prompt=? WHERE id=? AND prompt=?",
                                   (RECOMMENDED_PROMPTS[action_id], action_id, prompt))
+            self._add_reply()
+
+    def _add_reply(self) -> None:
+        """Add the Reply action once, at the end of the first side with room, so it does not return after it was deleted."""
+        if self.conn.execute("SELECT 1 FROM preferences WHERE name='reply_added'").fetchone():
+            return
+        saved = self.conn.execute("SELECT name, face, position FROM actions").fetchall()
+        if not any(row["name"].strip().casefold() == "reply" for row in saved):
+            for face in (0, 1):
+                places = [row["position"] for row in saved if row["face"] == face]
+                if len(places) < MAX_ACTIONS_PER_FACE:
+                    self.conn.execute("INSERT OR IGNORE INTO actions (id, name, prompt, face, position) VALUES (?,?,?,?,?)",
+                                      ("built-in-reply", *REPLY_ACTION, face, max(places, default=-1) + 1))
+                    break
+            else:
+                return                      # both sides are full: look again next time
+        self.conn.execute("INSERT INTO preferences VALUES ('reply_added','true')")
 
     @staticmethod
     def now() -> str:

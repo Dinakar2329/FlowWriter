@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from .dashboard_widgets import ElideLabel, SoftScrollArea, button, divider, icon_button, label
+from .domain import REPLY_NOTE
 from .icons import icon
 from .labels import status_label, when
 from .reading import FlowText
@@ -91,6 +92,7 @@ class RecordView(SoftScrollArea):
             return
         moved = not (record and self.record and record["id"] == self.record["id"])
         before, self.record = self.record, record
+        self.reuse.setText("Open in Chat" if record and record["instruction"].startswith(REPLY_NOTE) else "Open in Scratchpad")
         self.body.setVisible(record is not None)
         if record is None:
             return

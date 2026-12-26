@@ -72,11 +72,11 @@ def test_empty_app_and_warnings_fit_the_smallest_window(dashboard, qt_app):
 
 @pytest.mark.parametrize("width", [920, 1180])
 def test_the_action_list_shows_every_row_whole(filled, qt_app, width):
-    filled.resize(width, 700)
+    filled.resize(width, 720)
     filled.navigate(3)
     flush_ui(qt_app)
     area = filled.action_list
-    assert area.count() == 15 and area.verticalScrollBar().maximum() == 0        # 13 actions and two headings
+    assert area.count() == 16 and area.verticalScrollBar().maximum() == 0        # 14 actions and two headings
     assert area.viewport().height() >= area.visualItemRect(area.item(area.count() - 1)).bottom()
 
 

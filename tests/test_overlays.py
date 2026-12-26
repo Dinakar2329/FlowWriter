@@ -172,6 +172,11 @@ def test_no_card_state_cuts_anything(card, look, qt_app, mode, font):
     at, long_name = QPoint(300, 200), "A very long action name the user typed in one go without thinking about space"
     states = (
         ("custom", lambda: card.show_custom_prompt_mode(at)),
+        ("reply", lambda: card.show_reply(at, "Priya", ("When will it be fixed?", "Who will clean up the duplicate invoices?"))),
+        ("reply, one long", lambda: card.show_reply(at, "", ("Could you please send " + "the numbers of every branch and " * 12 + "?",))),
+        ("reply, many", lambda: card.show_reply(at, "A Very Long Sender Name", tuple(f"Can you check the report number {n} for me before Friday?" for n in range(9)))),
+        ("reply, nothing asked", lambda: card.show_reply(at, "IT Desk", ())),
+        ("draft", lambda: card.show_result("Hi Priya,\n\nIt is fixed.\n\nWho cleans up? [name]\n\nRegards,\n[Your name]", "", 1312, reply=True)),
         ("loading", lambda: card.show_loading(at, "Rephrase")),
         ("slow", card.show_slow),
         ("writing", lambda: card.show_stream(AFTER)),
@@ -192,7 +197,7 @@ def test_no_card_state_cuts_anything(card, look, qt_app, mode, font):
         faults += [f"{name}: {fault}" for fault in layout_faults(card)]
         if card.height() > card.sizeHint().height() + 1:
             faults.append(f"{name}: the card is {card.height()} px tall but needs {card.sizeHint().height()}")
-        if name in ("slow", "loading", "result", "failed") and card.status_label.toolTip():
+        if name in ("slow", "loading", "result", "failed", "draft", "reply, nothing asked") and card.status_label.toolTip():
             faults.append(f"{name}: status shortened: {card.status_label.text()}")
         if name == "long result":
             page, bar = card.preview_box, card.preview_box.verticalScrollBar()

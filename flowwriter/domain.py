@@ -139,9 +139,19 @@ PROMPT_ACTION = (
     "detail is missing, write a short placeholder in square brackets, such as [audience], for the "
     "user to fill in. Keep it as short as the task allows."
 )
+# With this instruction unchanged, Reply opens its own card (see reply.py). It also works as a plain action,
+# for an earlier version that opens the same database.
+REPLY_ACTION = (
+    "Reply",
+    "Write a short, polite reply from me to the person who wrote this message. Answer every question in it. "
+    "Use only facts from the message. Put [square brackets] where something is missing that only I know, "
+    "and never guess it. Return only the reply."
+)
+REPLY_NOTE = "Your answer: "        # what History shows as the instruction of a guided reply
 # The instruction FlowWriter recommends for each built-in action, by action id.
 RECOMMENDED_PROMPTS = {f"built-in-{index}": prompt for index, (_, prompt) in enumerate(PRESETS)}
 RECOMMENDED_PROMPTS["built-in-prompt"] = PROMPT_ACTION[1]
+RECOMMENDED_PROMPTS["built-in-reply"] = REPLY_ACTION[1]
 
 MAX_ACTIONS_PER_FACE = 8   # the wheel stays readable up to eight slices
 

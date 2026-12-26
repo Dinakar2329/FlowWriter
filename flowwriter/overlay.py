@@ -16,6 +16,7 @@ from .glass import paint_shadow
 from .icons import action_tile, icon
 from .radial import clamp_into, screen_bounds
 from .labels import CUT_WARNING
+from .reply import GAP
 from .theme import theme
 
 CORRECTIONS = frozenset({"rephrase", "fix grammar"})    # tools that keep the text, so single changes can be shown
@@ -50,6 +51,16 @@ def mark_changes(edit: QTextEdit, places) -> None:
     edit.setExtraSelections(marks)
 
 
+def gap_places(text: str) -> list[tuple[int, int]]:
+    return [found.span() for found in GAP.finditer(text)]
+
+
+def reply_status(text: str, latency_ms: int | None) -> str:
+    """The line under a drafted reply: what is still to be filled in."""
+    gaps = len(gap_places(text))
+    return result_status("Reply", "", text, latency_ms or None)[0] + (f", {gaps} gap{'' if gaps == 1 else 's'} to fill in" if gaps else "")
+
+
 def result_status(name: str, source: str, text: str, latency_ms: int | None) -> tuple[str, list]:
     """The line under a finished result, and the changed places to mark when the tool only corrects."""
     status = "Ready" if latency_ms is None else f"Ready in {latency_ms / 1000:.1f} s"
@@ -64,6 +75,8 @@ class PreviewPopupCard(QWidget):
     approved = Signal(str)
     copied = Signal(str)
     custom_submitted = Signal(str)
+    reply_submitted = Signal(str)       # what the user wants to answer; may be empty
+    note_requested = Signal()           # go back and change that
     retry_requested = Signal()
     full_view_requested = Signal()
     continue_requested = Signal(str)  # take this result into a chat
@@ -73,6 +86,7 @@ class PreviewPopupCard(QWidget):
     SHADOW_MARGIN = 24  # transparent margin that holds the drop shadow
     WIDTH = CARD_WIDTH + 2 * SHADOW_MARGIN
     PREVIEW_MIN_H, PREVIEW_MAX_H = 44, 240
+    MAX_ASKS = 5
 
     def __init__(self) -> None:
         super().__init__()
@@ -80,7 +94,9 @@ class PreviewPopupCard(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedWidth(self.WIDTH)
 
-        self._state = "idle"  # idle | custom | loading | streaming | result | error
+        self._state = "idle"  # idle | custom | reply | loading | streaming | result | error
+        self._reply = False   # the result answers a message, so there is nothing to replace
+        self._latency: int | None = None
         self._anchor = QPoint()
         self._drag_offset: QPoint | None = None
         self._user_moved = False
@@ -151,9 +167,15 @@ class PreviewPopupCard(QWidget):
         self.progress.setFixedHeight(3)
         body.addWidget(self.progress)
 
+        self.asks_label = QLabel("")
+        self.asks_label.setObjectName("body")
+        self.asks_label.setTextFormat(Qt.PlainText)
+        self.asks_label.setWordWrap(True)
+        self.asks_label.setContentsMargins(4, 0, 4, 2)
+        self.asks_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        body.addWidget(self.asks_label)
+
         self.prompt_input = QLineEdit()
-        self.prompt_input.setPlaceholderText("e.g. Make it shorter and more polite")
-        self.prompt_input.setAccessibleName("Your instruction")
         self.prompt_input.returnPressed.connect(self._on_submit_custom)
         body.addWidget(self.prompt_input)
 
@@ -164,6 +186,7 @@ class PreviewPopupCard(QWidget):
         self.preview_box.setAccessibleName("Result, you can edit it")
         self.preview_box.document().setDocumentMargin(4)
         self.preview_box.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.preview_box.textChanged.connect(self._mark_gaps)
         body.addWidget(self.preview_box)
 
         self.error_label = QLabel("")
@@ -180,6 +203,11 @@ class PreviewPopupCard(QWidget):
         footer.addWidget(self.full_btn)
         footer.addWidget(self.chat_btn)
         footer.addWidget(self.again_btn)
+        self.note_btn = self._icon_button("edit", "Change what you want to say", self.note_requested.emit)
+        footer.addWidget(self.note_btn)
+        self.hint_label = ElideLabel("Leave it empty to get a draft with gaps", "muted")
+        self.hint_label.setContentsMargins(4, 0, 0, 0)
+        footer.addWidget(self.hint_label, 1)
         footer.addStretch()
         self.cancel_btn = self._button("Cancel", self._on_cancel)
         self.copy_btn = self._button("Copy", self._on_copy)
@@ -204,10 +232,13 @@ class PreviewPopupCard(QWidget):
         cancel: bool = False,
         copy: bool = False,
         primary: bool = False,
+        asks: bool = False,
     ) -> None:
         for part, shown in (
             (self.progress, progress), (self.prompt_input, prompt), (self.preview_box, preview),
-            (self.error_label, error), (self.cancel_btn, cancel), (self.copy_btn, copy),
+            (self.error_label, error), (self.cancel_btn, cancel), (self.copy_btn, copy and not self._reply),
+            (self.asks_label, asks and bool(self.asks_label.text())), (self.hint_label, self._state == "reply"),
+            (self.note_btn, copy and self._reply),
             (self.again_btn, copy), (self.full_btn, copy), (self.chat_btn, copy), (self.primary_btn, primary),
         ):
             part.setVisible(shown)
@@ -226,9 +257,29 @@ class PreviewPopupCard(QWidget):
         self._state = "custom"
         self._set_title("Custom")
         self.status_label.setText("Say what to do with the selected text")
-        self.prompt_input.clear()
+        self._set_input("", "e.g. Make it shorter and more polite", "Your instruction")
         self._set_primary("Run")
         self._set_visible_parts(prompt=True, primary=True)
+        self._present(anchor, focus_input=True)
+
+    def _set_input(self, text: str, hint: str, name: str) -> None:
+        self.prompt_input.setText(text)
+        self.prompt_input.setPlaceholderText(hint)
+        self.prompt_input.setAccessibleName(name)
+
+    def show_reply(self, anchor: QPoint, sender: str, asks, note: str = "") -> None:
+        """What a message asks, and one line for what the user wants to answer."""
+        self._state = "reply"
+        self._set_title("Reply")
+        self.status_label.setText(f"{sender} asks" if sender and asks else "They ask" if asks else "No question found in this message")
+        shown = [ask if len(ask) <= 170 else ask[:169].rstrip() + "…" for ask in asks[:self.MAX_ASKS]]
+        lines = [f"{number}.  {ask}" if len(asks) > 1 else ask for number, ask in enumerate(shown, 1)]
+        if len(asks) > len(shown):
+            lines.append(f"and {len(asks) - len(shown)} more")
+        self.asks_label.setText("\n".join(lines))
+        self._set_input(note, "What do you want to say?", "What do you want to say?")
+        self._set_primary("Write draft")
+        self._set_visible_parts(prompt=True, primary=True, asks=True)
         self._present(anchor, focus_input=True)
 
     def show_loading(self, anchor: QPoint, label: str) -> None:
@@ -265,9 +316,12 @@ class PreviewPopupCard(QWidget):
         if first or self.preview_box.height() != before:
             self._refit()
 
-    def show_result(self, text: str, source: str = "", latency_ms: int | None = None, cut: bool = False) -> None:
-        """`source` is the original text, given so that a correction can show what it changed. `cut`: it may be incomplete."""
-        self._state = "result"
+    def show_result(self, text: str, source: str = "", latency_ms: int | None = None, cut: bool = False, reply: bool = False) -> None:
+        """`source` is the original text, given so that a correction can show what it changed. `cut`: it may be incomplete.
+
+        `reply`: it answers the selected message, so it can be copied but not put in its place.
+        """
+        self._state, self._reply, self._latency = "result", reply, latency_ms
         self.preview_box.setReadOnly(False)
         self._set_text(text)
         status, places = result_status(self.title_label.text(), source, text, latency_ms)
@@ -275,7 +329,11 @@ class PreviewPopupCard(QWidget):
         self.status_label.setText(status)
         self._fit_preview_height()
         self.error_label.setText(CUT_WARNING)
-        self._set_primary("Replace anyway" if cut else "Replace", "Replace the selected text (Ctrl+Enter)")
+        if reply:
+            self._set_primary("Copy", "Copy the reply (Ctrl+Enter)")
+            self._mark_gaps()
+        else:
+            self._set_primary("Replace anyway" if cut else "Replace", "Replace the selected text (Ctrl+Enter)")
         self._set_visible_parts(preview=True, copy=True, primary=True, error=cut)
         self._present(self._anchor)
 
@@ -299,6 +357,13 @@ class PreviewPopupCard(QWidget):
     def _set_text(self, text: str) -> None:
         self.preview_box.setExtraSelections([])
         self.preview_box.setPlainText(text)
+
+    def _mark_gaps(self) -> None:
+        """Show what is still to be filled in, also while the user is filling it in."""
+        if self._state == "result" and self._reply:
+            text = self.preview_box.toPlainText()
+            mark_changes(self.preview_box, gap_places(text))
+            self.status_label.setText(reply_status(text, self._latency))
 
     def result_text(self) -> str:
         return self.preview_box.toPlainText()
@@ -378,14 +443,18 @@ class PreviewPopupCard(QWidget):
 
     def _on_submit_custom(self) -> None:
         text = self.prompt_input.text().strip()
-        if text:
+        if self._state == "reply":
+            self.reply_submitted.emit(text)
+        elif text:
             self.custom_submitted.emit(text)
 
     def _on_primary(self) -> None:
         if not self.primary_btn.isEnabled():
             return
-        if self._state == "custom":
+        if self._state in ("custom", "reply"):
             self._on_submit_custom()
+        elif self._state == "result" and self._reply:
+            self._on_copy()
         elif self._state == "result":
             final_text = self.preview_box.toPlainText()
             if final_text.strip():
