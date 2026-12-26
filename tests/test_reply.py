@@ -34,6 +34,9 @@ MAIL = ("Hi Arun,\n\nThe invoice sync has failed at 2 of our 11 branches since T
     ("Good morning Meera, is the lift working?\nThanks,\nTom", "Tom", "Meera", True, ["is the lift working?"]),
     ("Yes, that works.\nOn Mon, 22 Dec 2025 at 10:00, Tom wrote:\n> Did you pay?", "", "", False, []),
     ("From: Tom <tom@example.com>\nSent: Monday\n\nDid you pay the invoice?", "", "", False, ["Did you pay the invoice?"]),
+    ("Hi Arun,\nPlease find attached the file with 40 cases for your reference.\nPlease feel free to reach out if any clarification is needed.\nRegards,\nLena", "Lena", "Arun", True, []),
+    ("Please find attached the report and confirm the total. Let me know if you have any questions.", "", "", False, ["Please find attached the report and confirm the total."]),
+    ("Please find out who has the key. Let me know if Monday works.", "", "", False, ["Please find out who has the key.", "Let me know if Monday works."]),
     ("Thanks for the quick call. Is it approved?", "", "", False, ["Is it approved?"]),
     ("", "", "", False, []),
 ))
@@ -51,12 +54,50 @@ def test_very_long_or_odd_text_is_read_quickly():
     assert time.monotonic() - started < 3
 
 
-def test_without_a_note_every_question_becomes_a_gap_and_no_model_is_used():
+def test_without_a_note_every_question_becomes_a_gap():
     def never(*_args):
         raise AssertionError("no model is needed")
-    assert reply.draft(reply.read(MAIL), "  ", never, never) == (
-        "Hi Priya,\n\nWhen will it be fixed? [date or time]\nWho will clean up the duplicate invoices? [name]\n\nRegards,\nArun")
+    assert reply.draft(reply.read(MAIL), "  ", never, lambda _m: "Thank you for telling me about the invoice sync.") == (
+        "Hi Priya,\n\nThank you for telling me about the invoice sync.\n\nWhen will it be fixed? [date or time]\nWho will clean up the duplicate invoices? [name]\n\nRegards,\nArun")
     assert reply.draft(reply.read("ok"), "", never, never) == "[your answer]"
+    file = reply.read("Hi Arun,\nPlease find the floor plan attached.\nRegards,\nLena")
+    assert reply.draft(file, "", never, lambda _m: "Thank you for sharing the floor plan.") == "Hi Lena,\n\nThank you for sharing the floor plan. [your answer]\n\nRegards,\nArun"
+
+
+@pytest.mark.parametrize("line, kept", (
+    ("Thank you for sharing the 11 branches.", True), ('"Thank you for telling me about the Finance close."', True),
+    ("Thank you for sharing the 12 branches.", False), ("Thank you for the note from Meera.", False), ("Thank you for asking. It is fixed.", False),
+    ("Thank you for asking; we will fix it.", False), ("It is fixed.", False), ("", False)))
+def test_the_line_of_thanks_may_not_say_more_than_the_message(line, kept):
+    assert bool(reply.safe_thanks(line, MAIL)) == kept
+
+
+@pytest.mark.parametrize("note, said, short", (
+    ("got the file and get back after the review/ Keep it professional", "got the file and get back after the review", False),
+    ("will send tomorrow, make it short", "will send tomorrow", True), ("will send tomorrow keep it brief please", "will send tomorrow", True),
+    ("got it. keep it professional. will check", "got it. will check", False), ("in a formal and polite tone", "", False),
+    ("send 12/01 file and/or the sheet", "send 12/01 file and/or the sheet", False), ("make the short list ready", "make the short list ready", False),
+    ("say no politely", "say no politely", False)))
+def test_how_to_write_is_not_part_of_what_to_say(note, said, short):
+    assert reply.split_note(note) == (said, short)
+
+
+@pytest.mark.parametrize("note, full", (
+    ("I received the file and get back after the review", "I received the file and will get back to you after the review"),
+    ("ok, will check", "ok, I will check"), ("received. need 2 days", "I received. I need 2 days"), ("cant join, on leave", "I cant join, I am on leave"),
+    ("meera will check and update you", "meera will check and will update you"), ("not received the file", "I have not received the file"),
+    ("will you come", "will you come"), ("get back to me by friday", "get back to me by friday"), ("cant you send it", "cant you send it"), ("call me when free", "call me when free")))
+def test_a_note_without_i_gets_it_and_a_request_to_the_reader_stays_one(note, full):
+    assert reply.with_subject(note) == full
+
+
+def test_the_reply_thanks_first_and_leaves_out_how_to_write():
+    seen = []
+    text = "Hi Arun,\n\nPlease find attached the file with 40 cases.\nPlease feel free to reach out if any clarification is needed.\n\nRegards,\nLena K"
+    draft = reply.draft(reply.read(text), "got the file and get back after the review/ Keep it professional", lambda words: seen.append(words) or "I have the file and will get back to you.",
+                        lambda _m: "Thank you for sharing the file with 40 cases.")
+    assert seen == ["I got the file and will get back to you after the review"]
+    assert draft == "Hi Lena,\n\nThank you for sharing the file with 40 cases. I have the file and will get back to you.\n\nRegards,\nArun"
 
 
 def write(text, note, corrected=None, answered=()):
@@ -74,7 +115,7 @@ def write(text, note, corrected=None, answered=()):
 def test_an_answered_question_leaves_the_draft_and_an_open_one_stays():
     text, seen = write(MAIL, "it is fixed on 27 dec", "It will be fixed on 27 Dec.", ["fixed?"])
     assert text == "Hi Priya,\n\nIt will be fixed on 27 Dec.\n\nWho will clean up the duplicate invoices? [name]\n\nRegards,\nArun"
-    assert not any("Finance closes" in message for message in seen)         # the model never sees the message itself
+    assert not any("Finance closes" in message for message in seen[1:])     # it sees the message only for the line of thanks
 
 
 def test_a_changed_number_is_refused_and_an_unclear_check_keeps_the_question():
@@ -187,7 +228,7 @@ def test_an_empty_note_gives_a_draft_with_gaps(replying):
     controller, client, _selection, store = replying
     controller.card.primary_btn.click()
     wait_until(lambda: controller.card._state == "result")
-    assert controller.card.result_text().count("[") == 2 and client.calls == client.asked == []
+    assert controller.card.result_text().count("[") == 2 and client.calls == [] and len(client.asked) == 1     # only the thanks
     assert "2 gaps to fill in" in controller.card.status_label.text() and store.recent()[0]["instruction"] == "Your answer: none given"
 
 

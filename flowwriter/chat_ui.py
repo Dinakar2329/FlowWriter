@@ -1,24 +1,25 @@
 """The Chat page: your chats, the open conversation and the box to write in. `ChatSession` does the work."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 import re
+import time
 
 from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFontMetricsF, QKeySequence, QPainter, QShortcut, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import (QApplication, QBoxLayout, QFrame, QHBoxLayout, QSizePolicy, QTextEdit, QVBoxLayout,
+from PySide6.QtGui import QFontMetricsF, QKeySequence, QPainter, QShortcut, QTextCursor
+from PySide6.QtWidgets import (QApplication, QBoxLayout, QFrame, QHBoxLayout, QMenu, QSizePolicy, QTextEdit, QVBoxLayout,
                                QWidget)
 
+from .answer_view import LINE, AnswerText
 from .chat import CUT, FAILED, STOPPED, STYLES, Message
 from .dashboard_widgets import (BottomFade, ElideLabel, IconView, PaneSplitter, SelectField, SoftScrollArea, button,
                                 divider, icon_button, label, page_heading)
-from .dialogs import MessageBox
+from .dialogs import MessageBox, ask_line
 from .icons import icon
 from .insights import split_source
 from .labels import clock_text, day_text, when
 from .lists import Row, RowList, RowPainter
 from .reading import FlowText
-from .reply import GAP
 from .theme import theme
 
 # What each starter puts in the box, and the style it is for.
@@ -33,22 +34,6 @@ WAITING = {"waiting": "Waiting for the model…", "slow": "The model may be load
 ENDED = {STOPPED: "You stopped this answer.", FAILED: "This answer was interrupted, so it is not complete.",
          CUT: "The model ran out of room here, so this answer is not complete."}
 GREETING = re.compile(r"(hi|hello|hey|dear|good (morning|afternoon|evening))\b[^\n.!?]{0,40}[,!]?[ \t]*(\n|$)", re.IGNORECASE)
-
-
-def without_fences(text: str) -> tuple[str, list[tuple[int, int]]]:
-    """The text without the ``` lines around code, and where the code is."""
-    lines, code, start, length = [], [], None, 0
-    for line in text.split("\n"):
-        if line.lstrip().startswith("```"):
-            if start is not None and length > start:
-                code.append((start, length))
-            start = length if start is None else None
-            continue
-        lines.append(line)
-        length += len(line) + 1
-    if start is not None and length > start:
-        code.append((start, length))
-    return "\n".join(lines), code
 
 
 def group_name(iso: str) -> str:
@@ -147,46 +132,6 @@ class StateDot(QWidget):
         painter.drawEllipse(QRectF(.5, 5.5, 7, 7))
 
 
-class AnswerText(FlowText):
-    """An answer that can grow while it is written. Gaps to fill are marked and code is set in a code font."""
-
-    def __init__(self, name: str = "Answer"):
-        super().__init__("reading", name)
-        self.plain = ""
-        theme.changed.connect(self._mark)
-
-    def show_text(self, text: str) -> None:
-        plain, code = without_fences(text)
-        before, self.plain = self.plain, plain
-        if before and not code and plain.startswith(before):
-            cursor = QTextCursor(self.document())       # adding to the end keeps a selection and does less work
-            cursor.movePosition(QTextCursor.End)
-            cursor.insertText(plain[len(before):])
-        else:
-            super().show_text(plain)
-            for start, end in code:
-                font = QTextCharFormat()
-                font.setFontFamilies(["Cascadia Mono", "Consolas", "Menlo", "monospace"])
-                self._between(start, end).mergeCharFormat(font)
-        self._mark()
-
-    def _between(self, start: int, end: int) -> QTextCursor:
-        cursor = QTextCursor(self.document())
-        last = self.document().characterCount() - 1
-        cursor.setPosition(min(start, last))
-        cursor.setPosition(min(end, last), QTextCursor.KeepAnchor)
-        return cursor
-
-    def _mark(self, *_args) -> None:
-        marks = []
-        for found in GAP.finditer(self.toPlainText()):
-            mark = QTextEdit.ExtraSelection()
-            mark.cursor = self._between(*found.span())
-            mark.format.setBackground(theme.color("mark"))
-            marks.append(mark)
-        self.setExtraSelections(marks)
-
-
 class Turn(QWidget):
     """One message: yours in a bubble at the right, an answer across the page, a draft in a card."""
 
@@ -206,7 +151,7 @@ class Turn(QWidget):
         if self.mine:
             self.box.setObjectName("bubble")
             self.column.setContentsMargins(14, 9, 14, 9)
-            self.text = FlowText("reading", "Selected text" if message.role == "source" else "You")
+            self.text = FlowText("reading", "Selected text" if message.role == "source" else "You", LINE)
             if message.role == "source":
                 self.box.setProperty("source", True)
                 head = QHBoxLayout()
@@ -240,7 +185,7 @@ class Turn(QWidget):
         """Make a bubble as wide as its text, up to most of the page."""
         if not self.mine:
             return
-        most = int(room * .8) - 30
+        most = int(room * .75) - 30
         self.text.ensurePolished()
         metrics = QFontMetricsF(self.text.font())
         widest = max((metrics.horizontalAdvance(line) for line in self.message.text[:6000].splitlines()), default=0)
@@ -314,7 +259,7 @@ class ComposerText(QTextEdit):
 
 class ChatPage(QWidget):
     SIDE_WIDTH, DETAILS_HEIGHT = 250, 270
-    READING_WIDTH = 760
+    EDGE = 30                       # the words of the chat line up with the words in the box below it
     FACTS = ("Last message", "Messages", "About", "Style", "Saved")
 
     def __init__(self, store, session):
@@ -322,6 +267,7 @@ class ChatPage(QWidget):
         self.store, self.session = store, session
         self.turns: list[Turn] = []
         self._stick = True              # stay at the end while an answer is written
+        self._next_draw = 0.0
         self._build()
         session.list_changed.connect(self.load_list)
         session.opened.connect(self._opened)
@@ -358,7 +304,11 @@ class ChatPage(QWidget):
         row.setContentsMargins(18, 0, 16, 0)
         row.setSpacing(8)
         self.title = ElideLabel("", "h3")
-        row.addWidget(self.title, 1)
+        row.addWidget(self.title, 1000)
+        self.rename_button = icon_button("custom", "Rename this chat")
+        self.rename_button.clicked.connect(lambda: self._rename(self.session.chat))
+        row.addWidget(self.rename_button)
+        row.addStretch(1)
         self.dot = StateDot()
         row.addWidget(self.dot)
         self.model = label("", "muted")
@@ -401,9 +351,8 @@ class ChatPage(QWidget):
         page = QWidget()
         page.setObjectName("page")
         across = QHBoxLayout(page)
-        across.setContentsMargins(20, 18, 16, 18)
+        across.setContentsMargins(self.EDGE - 2, 18, self.EDGE - 11, 18)      # less the scroll bar
         self.sheet = QWidget()
-        self.sheet.setMaximumWidth(self.READING_WIDTH)
         across.addWidget(self.sheet)
         self.column = QVBoxLayout(self.sheet)
         self.column.setContentsMargins(0, 0, 0, 0)
@@ -570,6 +519,9 @@ class ChatPage(QWidget):
         rows = RowList(painter, "Your chats")
         rows.itemClicked.connect(lambda item: self._open(item.data(Qt.UserRole).key))
         rows.itemActivated.connect(lambda item: self._open(item.data(Qt.UserRole).key))     # Enter
+        rows.setContextMenuPolicy(Qt.CustomContextMenu)
+        rows.customContextMenuRequested.connect(lambda place: self._row_menu(rows, place))
+        QShortcut(QKeySequence("F2"), rows, activated=lambda: self._rename(self._chat(rows.current_key())), context=Qt.WidgetShortcut)
         BottomFade(rows)
         return rows
 
@@ -640,8 +592,24 @@ class ChatPage(QWidget):
     def _key(chat):
         return chat.id if chat.id is not None else f"memory-{id(chat)}"
 
+    def _chat(self, key):
+        return next((c for c in self._listed if self._key(c) == key), None)
+
+    def _row_menu(self, rows: RowList, place) -> None:
+        item = rows.itemAt(place)
+        chat = self._chat(item.data(Qt.UserRole).key) if item else None
+        if chat is not None:
+            menu = QMenu(self)
+            menu.addAction("Rename", lambda: self._rename(chat))
+            menu.exec(rows.viewport().mapToGlobal(place))
+            menu.deleteLater()
+
+    def _rename(self, chat) -> None:
+        if chat is not None and (name := ask_line(self, "Rename chat", "Name", chat.title, "Rename")):
+            self.session.rename(chat, name)
+
     def _open(self, key) -> None:
-        chat = next((c for c in self._listed if self._key(c) == key), None)
+        chat = self._chat(key)
         if chat is None:
             return
         if not self.session.open(chat):
@@ -685,7 +653,7 @@ class ChatPage(QWidget):
 
     def _copy(self) -> None:
         if self.turns:
-            QApplication.clipboard().setText(self.turns[-1].text.toPlainText())
+            QApplication.clipboard().setText(self.turns[-1].text.words())
             self.copy.setText("Copied")
             QTimer.singleShot(1500, self.copy, lambda: self.copy.setText("Copy"))
 
@@ -715,8 +683,13 @@ class ChatPage(QWidget):
         self.sheet.setUpdatesEnabled(True)
 
     def _grow(self, text: str) -> None:
+        began = time.monotonic()
+        if began < self._next_draw:
+            return                      # a later update brings these words too, and the finished answer is always shown
         self.live.show_answer(text)
         self._show_state()
+        now = time.monotonic()
+        self._next_draw = now + 3 * (now - began)       # a very large table takes longer; leave time for clicks and scrolling
 
     def _show_state(self) -> None:
         session, messages = self.session, self.session.chat.messages
@@ -729,6 +702,7 @@ class ChatPage(QWidget):
         self.live.setVisible(writing)
         if not writing:
             self.live.show_answer("")
+            self._next_draw = 0.0
         self.wait.setText(WAITING.get(session.state, ""))
         self.wait.setVisible(busy and not writing)
         self.error.setText(session.error)
@@ -738,6 +712,8 @@ class ChatPage(QWidget):
         self.shorter.setVisible(last == "assistant")
         self.questions.setVisible(bool(messages) and all(m.role == "source" for m in messages))
         self.title.setText(session.chat.title or "New chat")
+        self.title.setMaximumWidth(self.title.fontMetrics().horizontalAdvance(self.title.text()) + 6)       # the pencil stays beside it
+        self.rename_button.setVisible(session.chat.started)
         self._show_details()
         self._show_model()
         notes = []
@@ -783,7 +759,7 @@ class ChatPage(QWidget):
         self.composer.style().polish(self.composer)
 
     def _fit_turns(self, *_args) -> None:
-        room = min(self.READING_WIDTH, self.area.viewport().width() - 36)
+        room = self.area.viewport().width() - 2 * self.EDGE + 13
         for turn in self.turns:
             turn.fit(room)
 

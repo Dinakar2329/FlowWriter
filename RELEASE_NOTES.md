@@ -4,8 +4,8 @@ A new look, a chat with your own model, guided replies, and much better results 
 
 ## New
 
-- **Reply.** Select a message you received. FlowWriter lists what it asks, takes a few words from you and drafts the answer. Questions you did not answer stay in the draft as marked gaps, such as `[name]`. A reply can be copied; it never replaces the message.
-- **Chat** with your own model. Start from selected text, a finished result or an empty page. Chats are encrypted and grouped by date. When a chat gets too long for the model, FlowWriter says so instead of losing the beginning silently.
+- **Reply.** Select a message you received. FlowWriter lists what it asks, takes a few words from you and drafts the answer, with a line of thanks first. Questions you did not answer stay in the draft as marked gaps, such as `[name]`. A reply can be copied; it never replaces the message.
+- **Chat** with your own model. Start from selected text, a finished result or an empty page. Answers show lists, tables and code properly. Chats get a short name you can change, and are encrypted and grouped by date. When a chat gets too long for the model, FlowWriter says so instead of losing the beginning silently.
 - **Command window** on the global key: find any action or page by name, or type your own instruction. Results open beside the original text.
 - **Summaries in sections**, with what is needed from you first.
 - **Personalization:** light, dark or the same as Windows, three fonts and two icon styles.

@@ -7,7 +7,7 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from .chat import COMPLETE, CUT, FAILED, STOPPED, Chat, Message, TooLong, build, tidy, title_for
+from .chat import COMPLETE, CUT, FAILED, STOPPED, Chat, Message, TooLong, build, clean_name, name_request, title_for
 from .provider import MAX_INPUT_CHARS, ProviderError, RequestCancelled
 
 SLOW_MS = 6_000
@@ -22,6 +22,7 @@ class _Events(QObject):
     progress = Signal(int, str)
     finished = Signal(int, str, bool)   # request, answer, ran out of room
     failed = Signal(int, str)
+    named = Signal(object, str, str)    # chat, the name it had, a better one
 
 
 class ChatSession(QObject):
@@ -55,6 +56,8 @@ class ChatSession(QObject):
         self._events.progress.connect(self._on_progress)
         self._events.finished.connect(self._on_finished)
         self._events.failed.connect(self._on_failed)
+        self._events.named.connect(self._on_named)
+        self._stop_naming = threading.Event()
 
     # -- which chat ----------------------------------------------------------------------
     @property
@@ -105,6 +108,19 @@ class ChatSession(QObject):
         self._show(Chat(style=self.chat.style))
         self.list_changed.emit()
 
+    def rename(self, chat: Chat, title: str) -> bool:
+        """Give a chat a name of your own. A saved chat gets it for good, in private mode too: you asked for it."""
+        title = " ".join(title.split())[:120]
+        if not title:
+            return False
+        mine = next((c for c in [self.chat, *self.kept] if c is chat or c.id is not None and c.id == chat.id), chat)
+        if mine.id is not None:
+            self.store.rename_chat(mine.id, title)
+        mine.title = title
+        self.list_changed.emit()
+        self.state_changed.emit()
+        return True
+
     def set_style(self, style: str) -> None:
         self.chat.style = style
 
@@ -135,6 +151,7 @@ class ChatSession(QObject):
         self._ask(last if last.role == "assistant" else None)
 
     def _ask(self, replaces: Message | None = None) -> None:
+        self._stop_naming.set()         # the server does one thing at a time, and this comes first
         self.replacing, self.partial, self.error, self.left_out = replaces, "", "", 0
         self._request += 1
         self._cancel = threading.Event()
@@ -180,7 +197,7 @@ class ChatSession(QObject):
 
     def stop(self, ended: int = STOPPED) -> None:
         """Stop the answer. What has arrived so far is kept, unless it was to replace a complete one."""
-        partial, replaces = tidy(self.partial).strip(), self.replacing
+        partial, replaces = self.partial.strip(), self.replacing
         was_busy = self.busy
         self._end()
         if was_busy and partial and replaces is None:
@@ -190,6 +207,7 @@ class ChatSession(QObject):
 
     def _end(self) -> None:
         self._cancel.set()
+        self._stop_naming.set()
         self._request += 1              # nothing still on its way is for us
         self._slow.stop()
         self.partial, self.replacing = "", None
@@ -230,7 +248,7 @@ class ChatSession(QObject):
             self._slow.stop()
             self.partial = text
             self._set_state("writing")
-            self.progress.emit(tidy(text))
+            self.progress.emit(text)
 
     def _on_finished(self, request: int, answer: str, cut: bool) -> None:
         if request != self._request:
@@ -239,11 +257,40 @@ class ChatSession(QObject):
         self._end()
         if old is not None:
             self.chat.messages = [m for m in self.chat.messages if m is not old]
-        new = Message("assistant", tidy(answer).strip(), ended=CUT if cut else COMPLETE)
+        new = Message("assistant", answer.strip(), ended=CUT if cut else COMPLETE)
         self._add(new)
         if old is not None and old.id is not None and new.id is not None:
             self.store.delete_message(old.id)       # only once its replacement is saved
         self.messages_changed.emit()
+        self._find_name()
+
+    def _find_name(self) -> None:
+        """Ask the model for a short name, as long as the chat is still called by its first words."""
+        chat, now = self.chat, self.chat.title
+        if now != title_for(chat.messages):
+            return                      # it was named already, by the model or by you
+        self._stop_naming = cancel = threading.Event()
+        profile, events, request = self.store.active_profile(), self._events, name_request(chat.messages)
+        key = self.key_for(profile)
+
+        def work():
+            try:
+                name = clean_name(self.client.chat(profile, key, request, cancel=cancel))
+            except Exception:
+                return                  # the first words stay its name
+            if name and not cancel.is_set():
+                events.named.emit(chat, now, name)
+
+        threading.Thread(target=work, name="flowwriter-chat-name", daemon=True).start()
+
+    def _on_named(self, chat: Chat, before: str, name: str) -> None:
+        if chat.title != before or not (chat is self.chat or any(c is chat for c in self.kept)):
+            return                      # you were faster, or it was deleted
+        chat.title = name
+        if chat.id is not None and not chat.private and self.store.may_save():
+            self.store.rename_chat(chat.id, name)
+        self.list_changed.emit()
+        self.state_changed.emit()
 
     def _on_failed(self, request: int, message: str) -> None:
         if request != self._request:

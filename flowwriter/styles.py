@@ -90,6 +90,11 @@ QScrollBar::handle:vertical { background: $edge; border-radius: 3px; min-height:
 QScrollBar::handle:vertical:hover { background: $off; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollBar:horizontal { background: transparent; height: 9px; margin: 1px 4px; }
+QScrollBar::handle:horizontal { background: $edge; border-radius: 3px; min-width: 40px; }
+QScrollBar::handle:horizontal:hover { background: $off; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
 QCheckBox { spacing: 10px; padding: 4px 0; }
 QCheckBox:disabled { color: $off; }
 QPushButton#appRow { text-align: left; background: transparent; border: 1px solid transparent; border-radius: 10px; padding: 0; }
@@ -119,6 +124,8 @@ QLabel#point { font-size: 11.25pt; }
 QTextEdit#original { background: transparent; border: none; padding: 0; font-size: 11.25pt; color: $mut; }
 QLabel#error { color: $bad; font-size: 9.75pt; }
 QTextEdit#reading, QTextEdit#reading:focus { background: transparent; border: none; padding: 0; font-size: 11.25pt; }
+QTextEdit#tableBox, QTextEdit#tableBox:focus { background: transparent; border: 1px solid $line; border-radius: 8px; padding: 0; }
+QTextEdit#codeBox, QTextEdit#codeBox:focus { background: $nav; border: 1px solid $line; border-radius: 8px; padding: 0; }
 QProgressBar#waiting { background: $key; border: none; border-radius: 1px; }
 QProgressBar#waiting::chunk { background: $acc; border-radius: 1px; }
 QProgressBar#usageBar { background: $key; border: none; border-radius: 3px; height: 8px; }

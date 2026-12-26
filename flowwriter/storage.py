@@ -484,6 +484,13 @@ class Store:
                         (chat.id, message.role, self._encrypt(message.app[:150]), self._encrypt(message.text),
                          message.ended)).lastrowid)
 
+    def rename_chat(self, chat_id: int, title: str) -> None:
+        """Only the name: the chat keeps its place in the list. Nothing happens if it was deleted. The caller asks `may_save` first."""
+        if self.cipher is None:
+            return                      # it would lose the name it has
+        with self._lock, self.conn:
+            self.conn.execute("UPDATE chats SET title_enc=? WHERE id=?", (self._encrypt(title), chat_id))
+
     def chats(self) -> list[Chat]:
         """Every saved chat without its messages, newest first."""
         with self._lock:

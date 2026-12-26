@@ -21,11 +21,11 @@ If a text or its result does not fit in the model's memory, the result shows a w
 
 ## Reply
 
-Select a message you received and choose **Reply** on the wheel, in the command window, or under a summary. The card lists the questions and requests in the message, in the sender's own words. Type what you want to say in a few words and press Enter, for example `kochi is fixed today surat by 27 dec`. The draft has your answer in correct English, and each question you did not answer with a marked gap such as `[name]`. Leave the box empty to get only the questions with gaps.
+Select a message you received and choose **Reply** on the wheel, in the command window, or under a summary. The card lists the questions and requests in the message, in the sender's own words. Type what you want to say in a few words and press Enter, for example `kochi is fixed today surat by 27 dec`. The draft thanks the sender, gives your answer in correct English, and lists each question you did not answer with a marked gap such as `[name]`. You can add how it should sound, such as `keep it professional` or `make it short`; those words are not put in the draft, and a short reply has no line of thanks. Leave the box empty to get the thanks and the questions with gaps.
 
 - A reply can only be copied. It never replaces the message you selected. Ctrl+Enter copies it.
 - The pencil goes back to change what you want to say. The chat button takes the message and the draft into Chat, for a longer or freer answer.
-- The model never sees the message itself, only your words and one question at a time. In tests a small local model that saw the whole message copied it back or made promises nobody had given.
+- The answer is written from your words only. The model sees the message just to write the line of thanks, and FlowWriter drops that line if it holds a number or name that is not in the message. In tests a small local model that wrote the answer with the message in view added things nobody had said.
 - Questions are found with simple rules for English, so an unusual request can be missed. Read the message before you send. The greeting and your name are taken from the message when it has them; check them if it was written to somebody else.
 - If you change the instruction of Reply on the Actions page, it runs like any other action, without the card.
 
@@ -35,7 +35,9 @@ Scratchpad lets you type/paste any text without using global selection, choose a
 
 ## Chat
 
-Chat has three styles: **General**, **Email help** and **Explain simply**. The panel at the right shows the details of the open chat above and your chats, by date, below. Click **Details** or **Chats** to fold that half, drag the edges to resize, or close the panel to see only the conversation. The arrows beside **Chats** show only the list; click a chat to open it. FlowWriter remembers how you left the panel. Enter sends, Shift+Enter starts a new line and Esc stops the answer; what was already written is kept.
+Chat has three styles: **General**, **Email help** and **Explain simply**. The panel at the right shows the details of the open chat above and your chats, by date, below. Click **Details** or **Chats** to fold that half, drag the edges to resize, or close the panel to see only the conversation. The arrows beside **Chats** show only the list; click a chat to open it. FlowWriter remembers how you left the panel. Answers show lists, tables and code as such. **Copy** gives plain text; a table is copied with tabs, so it goes into cells in Excel. A table or code that is too wide or too long scrolls inside its own box; hold Shift to turn the wheel sideways. After the first answer the model gives the chat a short name. To choose your own, use the pencil beside the name, or right-click a chat in the list (F2). A name you gave is never changed.
+
+Enter sends, Shift+Enter starts a new line and Esc stops the answer; what was already written is kept.
 
 A model can hold only a limited amount of text (its *context length*). Ollama gives a model 4,096 tokens unless you change it, about 11,000 characters including the answer. When a chat is longer, Ollama cuts it **without saying so**, starting with the rules and the first messages, and the model then invents what it can no longer see. FlowWriter avoids this: it asks Ollama for the loaded context length and always sends the rules, the selected text and your newest message. It leaves out the oldest questions and answers first and tells you when it does. An answer that uses up the remaining room is marked as not complete. For longer chats, raise the limit on the server, for example with `OLLAMA_CONTEXT_LENGTH=8192`; it needs more graphics memory. FlowWriter picks up the new value by itself.
 

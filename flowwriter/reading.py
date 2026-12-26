@@ -21,8 +21,9 @@ class PlainCopy(QTextEdit):
 class FlowText(PlainCopy):
     """Text you can select and copy, as tall as its content, so the page scrolls and not the box."""
 
-    def __init__(self, style: str, name: str):
+    def __init__(self, style: str, name: str, line: int = 0):
         super().__init__()
+        self.line = line                # the height of a line in pixels, or what suits the font
         self.setObjectName(style)
         self.setAccessibleName(name)
         self.setReadOnly(True)
@@ -37,7 +38,8 @@ class FlowText(PlainCopy):
         cursor = QTextCursor(self.document())
         cursor.select(QTextCursor.Document)
         spacing = QTextBlockFormat()
-        spacing.setLineHeight(118, QTextBlockFormat.ProportionalHeight.value)
+        kind = QTextBlockFormat.FixedHeight if self.line else QTextBlockFormat.ProportionalHeight
+        spacing.setLineHeight(self.line or 118, kind.value)
         cursor.mergeBlockFormat(spacing)
         self._fit()
 

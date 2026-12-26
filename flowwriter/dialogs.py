@@ -1,6 +1,6 @@
 """Dialogs in the app's own theme, whatever theme the desktop uses."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QLineEdit, QMessageBox, QVBoxLayout
 
 from .icons import app_icon
 from .theme import theme
@@ -25,6 +25,34 @@ class ThemedDialog(QDialog):
     def showEvent(self, event):
         super().showEvent(event)
         _style_caption(self)
+
+
+def ask_line(parent, title: str, name: str, text: str, accept: str) -> str:
+    """Ask for one line, starting from `text`. Empty when it is cancelled."""
+    dialog = ThemedDialog(parent)
+    dialog.setWindowTitle(title)
+    dialog.setMinimumWidth(420)
+    column = QVBoxLayout(dialog)
+    column.setContentsMargins(20, 18, 20, 18)
+    column.setSpacing(10)
+    column.addWidget(QLabel(name))
+    line = QLineEdit(text)
+    line.setAccessibleName(name)
+    line.setMaxLength(120)
+    line.selectAll()
+    column.addWidget(line)
+    buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+    done = buttons.addButton(accept, QDialogButtonBox.AcceptRole)
+    done.setObjectName("primary")
+    done.setDefault(True)
+    line.textChanged.connect(lambda words: done.setEnabled(bool(words.strip())))
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    column.addWidget(buttons)
+    try:
+        return line.text().strip() if dialog.exec() == QDialog.Accepted else ""
+    finally:
+        dialog.deleteLater()
 
 
 class MessageBox(QMessageBox):

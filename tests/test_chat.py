@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from cryptography.fernet import Fernet
 
-from flowwriter.chat import SMALL_WINDOW, STYLES, Chat, Message, TooLong, build, count_tokens, tidy, title_for
+from flowwriter.chat import SMALL_WINDOW, STYLES, Chat, Message, TooLong, build, clean_name, count_tokens, title_for
 from flowwriter.provider import ProviderError, RequestCancelled
 from test_ui_offscreen import FakeKeychain, flush_ui, qt_app, wait_until  # noqa: F401
 
@@ -100,9 +100,11 @@ def test_late_in_a_chat_the_selected_text_is_sent_next_to_the_request_for_a_repl
     assert "is it fixed" in sent[1]["content"]                           # otherwise it stays where it was
 
 
-def test_markdown_is_removed_but_code_and_sums_stay():
-    assert tidy("## Plan\n**Step 1:** do *it*\n* one\n• two") == "Plan\nStep 1: do *it*\n- one\n- two"
-    assert tidy("```\n# comment\n**x\n```") == "```\n# comment\n**x\n```" and tidy("2 ** 3 ** 2") == "2 ** 3 ** 2"
+@pytest.mark.parametrize("answer, name", (
+    ("Login page plan", "Login page plan"), ('Title: "the lift in block B."', "The lift in block B"), ("Hi Priya,", ""), ("Hello there! How can I help?", ""),
+    ("Sure, here it is", ""), ("Plan\n\nFirst, do this.", ""), ("word " * 12, ""), ("", "")))
+def test_only_a_real_name_is_used(answer, name):
+    assert clean_name(answer) == name
 
 
 def test_a_chat_is_named_after_its_subject():
@@ -184,6 +186,18 @@ def test_a_lost_key_is_not_replaced_while_there_are_chats(store):
     assert SecretVault(Keychain()).history_cipher(store.path) is None
 
 
+def test_a_new_name_leaves_the_chat_in_its_place(store):
+    first, second = filled(), filled()
+    store.save_chat(first)
+    store.save_chat(second)
+    before = [(c.id, c.updated_at) for c in store.chats()]
+    store.rename_chat(first.id, "Mine")
+    assert [(c.id, c.updated_at) for c in store.chats()] == before and store.open_chat(first.id).title == "Mine"
+    store.delete_chat(first.id)
+    store.rename_chat(first.id, "Back?")                                # it must not come back
+    assert [c.id for c in store.chats()] == [second.id]
+
+
 # -- the conversation ------------------------------------------------------------------------
 class Model:
     """Answers at once, or when `go` is set after sending the first words."""
@@ -191,11 +205,15 @@ class Model:
     def __init__(self):
         self.reply, self.go, self.sent, self.varied, self.window = "Fine.", None, [], [], SMALL_WINDOW
         self.first, self.cut = "Half an ans", False
+        self.name, self.named = "", []          # what it calls a chat, and when it was asked for that
 
     def context_window(self, _profile, _key):
         return self.window
 
     def chat(self, _profile, _key, messages, on_delta=None, cancel=None, on_thinking=None, vary=False, on_cut=None):
+        if messages[0]["content"].startswith("You name a chat"):
+            self.named.append(messages)
+            return self.name
         self.sent.append(messages)
         self.varied.append(vary)
         reply = self.reply
@@ -245,10 +263,109 @@ def test_a_question_and_its_answer_are_shown_and_saved(window, store):
     page.input.setPlainText("  What is a 403?  ")
     page._send()
     wait_until(lambda: not page.session.busy)
-    assert page.input.toPlainText() == "" and [t.text.toPlainText() for t in page.turns] == ["What is a 403?", "Fine."]
+    assert page.input.toPlainText() == "" and [page.turns[0].text.toPlainText(), page.turns[1].text.words()] == ["What is a 403?", "Fine."]
     assert texts(store.open_chat(store.chats()[0].id)) == [("user", "What is a 403?"), ("assistant", "Fine.")]
     assert page.model.text() == "llama3.2 is ready" and page.copy.isVisible() and not page.stop_button.isVisible()
     assert store.history_count() == 0                                   # chats are not transformations
+
+
+def test_the_model_names_a_chat_once_and_never_over_your_own_name(window, store):
+    page, model = window.chat, window.chat.session.client
+    model.name = "Forbidden page"
+    say(window, "What is a 403 and why do I see it?")
+    wait_until(lambda: page.session.chat.title == "Forbidden page")
+    assert store.chats()[0].title == page.title.text() == page.list.item(1).text() == "Forbidden page"
+    say(window, "And a 404?")
+    assert len(model.named) == 1                                        # it has a name now
+    page.start()
+    model.name = ""
+    say(window, "Second one")
+    assert page.session.rename(page.session.chat, "  My   own ") and not page.session.rename(page.session.chat, "  ")
+    model.name = "Something else"
+    say(window, "More")
+    assert store.chats()[0].title == page.session.chat.title == "My own"
+
+
+def test_a_name_that_comes_too_late_is_dropped(window, store):
+    page = window.chat
+    say(window, "First words here")
+    chat = page.session.chat
+    page.session.rename(chat, "Mine")
+    page.session._on_named(chat, "First words here", "Late")
+    assert chat.title == "Mine"
+    page.session.delete()
+    page.session._on_named(chat, "Mine", "Late")
+    assert chat.title == "Mine" and store.chats() == []
+
+
+def test_a_private_chat_is_named_only_in_memory(window, store):
+    page = window.chat
+    store.set_pref("private_mode", "true")
+    page.session.client.name = "Quiet name"
+    say(window, "Private words here")
+    wait_until(lambda: page.session.chat.title == "Quiet name")
+    assert store.chats() == []
+
+
+def test_a_chat_can_be_renamed_from_the_page_and_the_list(window, store, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from flowwriter import chat_ui
+    page, asked = window.chat, []
+    assert not page.rename_button.isVisible()
+    say(window, "First one")
+    page.start()
+    say(window, "Second one")
+    names = iter(("Two", "One", ""))
+    monkeypatch.setattr(chat_ui, "ask_line", lambda _w, _t, _n, text, _a: asked.append(text) or next(names))
+    page.rename_button.click()
+    assert page.title.text() == page.full_title.text() == "Two"
+    page.list.select(store.chats()[1].id)                               # another chat, without opening it
+    page.list.setFocus()
+    QTest.keyClick(page.list, Qt.Key_F2)
+    assert [c.title for c in store.chats()] == ["Two", "One"] and page.session.chat.title == "Two"
+    page.rename_button.click()                                          # cancelled
+    assert page.title.text() == "Two" and asked == ["Second one", "First one", "Two"]
+
+
+def test_the_name_box_starts_with_the_old_name(window):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QLineEdit
+    from flowwriter.dialogs import ask_line
+
+    def answer(accept):
+        dialog = QApplication.activeModalWidget()
+        line = dialog.findChild(QLineEdit)
+        assert line.text() == line.selectedText() == "Old"
+        line.setText(" New ")
+        dialog.accept() if accept else dialog.reject()
+    for accept, wanted in ((True, "New"), (False, "")):
+        QTimer.singleShot(50, lambda a=accept: answer(a))
+        assert ask_line(window, "Rename chat", "Name", "Old", "Rename") == wanted
+
+
+def test_the_chat_uses_the_whole_width(window, qt_app):
+    page = window.chat
+    say(window, "Hello")
+    for width in (920, 1280, 1900):
+        window.resize(width, 700)
+        flush_ui(qt_app)
+        wait_until(lambda: abs(page.sheet.width() - page.area.viewport().width()) < 60)
+        box = page.composer
+        left = page.sheet.mapTo(window, page.sheet.rect().topLeft()).x() - box.mapTo(window, box.rect().topLeft()).x()
+        right = box.mapTo(window, box.rect().topRight()).x() - page.sheet.mapTo(window, page.sheet.rect().topRight()).x()
+        assert 0 <= left <= 20 and 0 <= right <= 20, (width, left, right)
+
+
+def test_a_wide_table_follows_the_window_down_as_well(window, qt_app):
+    page = window.chat
+    page.session.client.reply = "Look:\n\n|" + "name|" * 25 + "\n|" + "--|" * 25 + "\n|" + "a value|" * 25 + "\n\nEnd."
+    say(window, "Show it")
+    table = page.turns[-1].text.parts[1]
+    for width in (1700, 920, 1300):
+        window.resize(width, 700)
+        wait_until(lambda: flush_ui(qt_app) or abs(table.width() - page.sheet.width()) <= 4)
+        assert table.horizontalScrollBar().value() == 0 < table.horizontalScrollBar().maximum() and page.sheet.width() <= page.area.viewport().width()
 
 
 def test_try_again_replaces_the_answer_only_when_the_new_one_is_there(window, store):
@@ -308,7 +425,7 @@ def test_an_answer_that_is_not_complete_says_why_also_after_a_restart(window, st
         page.session.stop() if kind == "stopped" else model.go.set()
         wait_until(lambda: not page.session.busy)
     for turn in (page.turns[-1], Turn(store.open_chat(store.chats()[0].id).messages[-1])):
-        assert any(words in item.text() for item in turn.findChildren(QLabel)) and turn.text.toPlainText()
+        assert any(words in item.text() for item in turn.findChildren(QLabel)) and turn.text.words()
 
 
 def test_try_again_in_private_mode_keeps_the_saved_answer(window, store):
@@ -413,9 +530,9 @@ def test_gaps_are_marked_drafts_get_a_card_and_copy_is_plain(window, qt_app):
     model.reply = "Hi Priya,\n\nIt is fixed by [date].\n\n```\nx = [1, 2]\n```\nRegards"
     say(window, "Reply")
     turn = page.turns[-1]
-    assert turn.box.objectName() == "surface" and "[date]" in [s.cursor.selectedText() for s in turn.text.extraSelections()]
+    assert turn.box.objectName() == "surface" and "[date]" in [s.cursor.selectedText() for part in turn.text.parts for s in part.extraSelections()]
     page._copy()
-    assert QApplication.clipboard().text() == "Hi Priya,\n\nIt is fixed by [date].\n\nx = [1, 2]\nRegards"
+    assert QApplication.clipboard().text() == "Hi Priya,\n\nIt is fixed by [date].\n\nx = [1, 2]\n\nRegards"
 
 
 def test_reading_earlier_messages_is_not_interrupted_by_a_new_answer(window, qt_app):
@@ -445,7 +562,7 @@ def test_no_chat_state_cuts_or_overlaps_anything(window, store, qt_app, mode, fo
     try:
         theme.set(store, "mode", mode)
         theme.set(store, "font", font)
-        for size in ((920, 620), (1280, 680)):
+        for size in ((920, 620), (1280, 680), (1900, 900)):
             window.resize(*size)
 
             def check(name):
@@ -460,7 +577,7 @@ def test_no_chat_state_cuts_or_overlaps_anything(window, store, qt_app, mode, fo
             check("empty")
             page.start([Message("source", "Long selected text about the sync. " * 60, "x" * 90 + " - Outlook")])
             check("selected")
-            model.reply = "Hi,\n\n" + "It works. " * 80 + "x" * 200
+            model.reply = "Hi,\n\n" + "It works. " * 80 + "x" * 200 + "\n\n| a | b |\n|--|--|\n| 1 | " + "w" * 90 + " |\n\n```\n" + "c" * 300 + "\n```"
             say(window, "y" * 300 + " and more")
             check("answered")
             model.reply = ProviderError("The server refused the request. Check the model name. " * 3, "x")
