@@ -15,6 +15,7 @@ from .domain import SelectionContext
 from .glass import paint_shadow
 from .icons import action_tile, icon, tile
 from .insights import split_source
+from .labels import CUT_WARNING
 from .lists import Row, RowList, RowPainter, lifted
 from .overlay import mark_changes, result_status
 from .radial import screen_bounds
@@ -488,7 +489,7 @@ class CommandWindow(QWidget):
         area = self.summary_view if self._page == 2 else self.preview_box
         area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
 
-    def show_result(self, text: str, source: str = "", latency_ms: int | None = None) -> None:
+    def show_result(self, text: str, source: str = "", latency_ms: int | None = None, cut: bool = False) -> None:
         self._state = "result"
         self.preview_box.setReadOnly(False)
         self._set_text(text)
@@ -496,17 +497,19 @@ class CommandWindow(QWidget):
         self.status_label.setText(status + (". Check names and dates." if self._page == 2 else ""))
         self._mark()
         self.primary_btn.setEnabled(True)
-        self.primary_btn.setText("Replace")
-        self._show_parts(self._page, result=True, changes=bool(self._places))
+        self.primary_btn.setText("Replace anyway" if cut else "Replace")
+        self.primary_btn.updateGeometry()
+        self.error_label.setText(CUT_WARNING)
+        self._show_parts(self._page, result=True, changes=bool(self._places), error=cut)
         self._scroll_to_top()
         self._present()
         self.setFocus()
 
-    def show_finished(self, name: str, text: str, source: str) -> None:
+    def show_finished(self, name: str, text: str, source: str, cut: bool = False) -> None:
         """Take over a finished result from the small card."""
         self._set_title(name)
         self.original_box.setPlainText(source)
-        self.show_result(text, source)
+        self.show_result(text, source, cut=cut)
 
     def show_replace_failed(self, reason: str = "", retry: bool = False) -> None:
         self.status_label.setText("Not replaced")

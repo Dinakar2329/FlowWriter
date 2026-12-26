@@ -176,6 +176,7 @@ def test_no_card_state_cuts_anything(card, look, qt_app, mode, font):
         ("slow", card.show_slow),
         ("writing", lambda: card.show_stream(AFTER)),
         ("result", lambda: card.show_result(AFTER, BEFORE, 1312)),
+        ("incomplete", lambda: card.show_result(AFTER, BEFORE, 1312, True)),
         ("failed, can retry", lambda: card.show_replace_failed("The original editor could not be focused. Open it and try again.", True)),
         ("failed", lambda: card.show_replace_failed()),
         ("long name", lambda: card.show_loading(at, long_name)),

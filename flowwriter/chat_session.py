@@ -64,7 +64,8 @@ class ChatSession(QObject):
     def listed(self) -> list[Chat]:
         """Saved chats and those only in memory, newest first."""
         unsaved = [c for c in self.kept if c.id is None and c.started]
-        return sorted(unsaved + self.store.chats(), key=lambda c: c.updated_at, reverse=True)
+        known = {c.id: c for c in self.kept if c.id is not None}        # may hold newer messages that are not saved
+        return sorted(unsaved + [known.get(c.id, c) for c in self.store.chats()], key=lambda c: c.updated_at, reverse=True)
 
     def new(self, messages: list[Message] | None = None, style: str | None = None) -> None:
         self.stop()

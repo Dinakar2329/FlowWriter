@@ -22,10 +22,12 @@ class FakeClient:
 
     def __init__(self):
         self.script = lambda on_delta, on_thinking, cancel: "Result text"
-        self.calls = []
+        self.calls, self.cut = [], False
 
-    def generate(self, profile, key, instruction, text, on_delta=None, cancel=None, on_thinking=None, vary=False):
+    def generate(self, profile, key, instruction, text, on_delta=None, cancel=None, on_thinking=None, vary=False, on_cut=None):
         self.vary = vary
+        if self.cut:
+            on_cut()
         self.calls.append({"instruction": instruction, "text": text, "key": key, "profile": profile})
         return self.script(on_delta, on_thinking, cancel)
 
@@ -145,6 +147,38 @@ def test_selection_request_streams_then_shows_a_result_to_review(parts):
     assert controller.card.primary_btn.isEnabled()
     assert statuses(store) == ["generated"]
     assert client.calls[0]["text"] == "original words"
+
+
+@pytest.mark.parametrize("label, view", [("Rephrase", "card"), ("Summarize", "command")])
+def test_a_result_that_may_be_incomplete_is_marked_until_a_complete_one_arrives(parts, label, view):
+    controller, client, *_ = parts
+    client.cut = True
+    controller._run_from_selection(label, "Go.")
+    shown = getattr(controller, view)
+    wait_until(lambda: shown._state == "result")
+    assert "too long for the model" in shown.error_label.text() and shown.error_label.isVisible()
+    assert shown.primary_btn.text() == "Replace anyway"
+    if view == "card":
+        controller._open_full_view()
+        assert controller.command.error_label.isVisible() and controller.command.primary_btn.text() == "Replace anyway"
+        shown = controller.command
+    client.cut = False
+    controller._retry()
+    wait_until(lambda: shown._state == "result")
+    assert not shown.error_label.isVisible() and shown.primary_btn.text() == "Replace"
+
+
+def test_the_scratchpad_warns_about_an_incomplete_result(parts):
+    controller, client, *_ = parts
+    controller.dashboard.navigate(2)
+    client.cut = True
+    controller._run_from_scratchpad("text", "Polish", "Go.")
+    wait_until(lambda: controller.dashboard.scratch_state.text() == "May be incomplete")
+    assert controller.dashboard.scratch_warning.isVisible()
+    client.cut = False
+    controller._run_from_scratchpad("text", "Polish", "Go.")
+    wait_until(lambda: controller.dashboard.scratch_state.text() == "Done")
+    assert not controller.dashboard.scratch_warning.isVisible()
 
 
 def test_card_says_thinking_before_the_first_word(parts):

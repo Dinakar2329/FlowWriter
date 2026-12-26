@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -436,6 +437,7 @@ def test_reading_earlier_messages_is_not_interrupted_by_a_new_answer(window, qt_
 
 @pytest.mark.parametrize("mode, font", [("dark", "inter"), ("light", "geist"), ("light", "segoe")])
 def test_no_chat_state_cuts_or_overlaps_anything(window, store, qt_app, mode, font):
+    from PySide6.QtTest import QTest
     from flowwriter.theme import theme
     from ui_audit import layout_faults
     before = dict(theme.choice)
@@ -449,7 +451,10 @@ def test_no_chat_state_cuts_or_overlaps_anything(window, store, qt_app, mode, fo
             def check(name):
                 flush_ui(qt_app)
                 flush_ui(qt_app)
-                faults.extend(f"{size} {name}: {fault}" for fault in dict.fromkeys(layout_faults(window)))
+                end = time.monotonic() + 1                              # a new width takes a few rounds to reach the bubbles
+                while (left := layout_faults(window)) and time.monotonic() < end:
+                    QTest.qWait(20)
+                faults.extend(f"{size} {name}: {fault}" for fault in dict.fromkeys(left))
 
             page.start()
             check("empty")
@@ -464,10 +469,170 @@ def test_no_chat_state_cuts_or_overlaps_anything(window, store, qt_app, mode, fo
             page.input.setPlainText("line\n" * 20)
             check("much typed")
             page.input.clear()
+            for name, change in (("details only", lambda: page._fold(page.chats)), ("chats only", lambda: page._fold(page.details)),
+                                 ("both", lambda: page._fold(page.details)), ("no panel", lambda: page.show_side(False)),
+                                 ("list only", lambda: page.show_browser(True)),
+                                 ("back", lambda: (page.show_browser(False), page.show_side(True)))):
+                change()
+                check(name)
         assert not faults
     finally:
         for key, value in before.items():
             theme.set(store, key, value)
+
+
+def click(control):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    assert control.isVisible()
+    QTest.mouseClick(control, Qt.LeftButton)
+
+
+def test_the_side_panel_halves_fold_and_the_other_takes_the_room(window, qt_app):
+    page = window.chat
+    whole = page.halves.height()
+    assert page.details.open and page.chats.open
+    click(page.chats.fold_button)
+    flush_ui(qt_app)
+    assert page.details.height() >= whole - page.chats.line - 10 and not page.list.isVisible()
+    click(page.details.fold_button)                                     # never an empty panel: the other one opens
+    flush_ui(qt_app)
+    assert page.chats.height() >= whole - page.details.line - 10 and page.list.isVisible() and not page.delete_button.isVisible()
+    click(page.details.fold_button)
+    flush_ui(qt_app)
+    assert page.details.open and page.chats.open and min(page.details.height(), page.chats.height()) > 130
+
+
+def test_the_panel_has_one_button_to_close_it_and_one_to_open_it(window, store, qt_app):
+    from flowwriter.chat_ui import ChatPage
+    page = window.chat
+    narrow = page.area.parentWidget().width()
+    assert not page.panel_button.isVisible()
+    click(page.close_side)
+    flush_ui(qt_app)
+    assert not page.side.isVisible() and page.area.parentWidget().width() == page.width() > narrow
+    page._fold(page.chats)
+    again = ChatPage(store, page.session)                               # as after a restart
+    assert again.side.isHidden() and not again.panel_button.isHidden() and not again.chats.open and again.details.open
+    again.deleteLater()
+    click(page.panel_button)
+    assert page.side.isVisible() and not page.panel_button.isVisible()
+
+
+def test_the_list_can_fill_the_page_and_opens_a_chat(window, store, qt_app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    page = window.chat
+    say(window, "First")
+    first = page.session.chat.id
+    page.start()
+    say(window, "Second")
+    click(page.all_button)
+    flush_ui(qt_app)
+    assert page.wide_list.isVisible() and not page.input.isVisible() and not page.list.isVisible()
+    assert page.wide_list.keys() == page.list.keys() and len(page.wide_list.keys()) == 2
+    assert page.wide_list.item(0).text() == "Today" and page.wide_list.item(1).data(Qt.UserRole).about == "2 messages"
+    QTest.keyClick(page.wide_list, Qt.Key_Escape)
+    assert page.input.isVisible() and texts(page.session.chat)[0][1] == "Second"
+    page.show_browser(True)
+    page.wide_list.select(first)
+    flush_ui(qt_app)
+    QTest.mouseClick(page.wide_list.viewport(), Qt.LeftButton, pos=page.wide_list.visualItemRect(page.wide_list.currentItem()).center())
+    assert page.input.isVisible() and texts(page.session.chat)[0][1] == "First"
+    page.show_browser(True)
+    window.open_chat()                                                  # from Home or another window
+    assert page.input.isVisible() and page.session.chat.messages == []
+
+
+@pytest.mark.parametrize("how", ("click", "enter"))
+def test_the_open_chat_can_be_chosen_in_the_list_only_view(window, qt_app, how):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    page = window.chat
+    say(window, "First")
+    page.show_browser(True)
+    flush_ui(qt_app)
+    if how == "click":
+        QTest.mouseClick(page.wide_list.viewport(), Qt.LeftButton, pos=page.wide_list.visualItemRect(page.wide_list.currentItem()).center())
+    else:
+        QTest.keyClick(page.wide_list, Qt.Key_Return)
+    assert page.input.isVisible() and texts(page.session.chat)[0][1] == "First"
+
+
+def test_another_chat_can_be_chosen_in_the_list_while_an_answer_is_written(window, qt_app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    page, model = window.chat, window.chat.session.client
+    say(window, "First")
+    first = page.session.chat.id
+    page.start()
+    model.go = threading.Event()
+    say(window, "Second", wait=False)
+    wait_until(lambda: page.session.state == "writing")
+    page.show_browser(True)
+    page.wide_list.select(first)
+    flush_ui(qt_app)
+    QTest.mouseClick(page.wide_list.viewport(), Qt.LeftButton, pos=page.wide_list.visualItemRect(page.wide_list.currentItem()).center())
+    model.go.set()
+    wait_until(lambda: not page.session.busy)
+    assert page.input.isVisible() and texts(page.session.chat)[0][1] == "First"
+
+
+@pytest.mark.parametrize("folded", ("Details", "Chats"))
+def test_a_folded_half_leaves_no_gap_after_a_restart(window, store, qt_app, folded):
+    from flowwriter.chat_ui import ChatPage
+    store.set_pref("chat_side_folded", folded)
+    again = ChatPage(store, window.chat.session)
+    again.resize(900, 620)
+    again.show()
+    flush_ui(qt_app)
+    shut, wide = (again.details, again.chats) if folded == "Details" else (again.chats, again.details)
+    assert shut.height() == shut.line and wide.height() >= again.halves.height() - shut.line - 10
+    again.hide()
+    again.deleteLater()
+
+
+def test_the_widest_side_panel_squeezes_nothing(window, qt_app):
+    from PySide6.QtTest import QTest
+    from ui_audit import layout_faults
+    page = window.chat
+    window.resize(920, 620)
+    page.start([Message("source", "Long selected text about the sync. " * 60, "x" * 90 + " - Outlook")], "Reply", "email")
+    wait_until(lambda: not page.session.busy)
+    page.panes.setSizes([1, 5000])
+    end = time.monotonic() + 1
+    while (left := layout_faults(window)) and time.monotonic() < end:
+        QTest.qWait(20)
+    if os.environ.get("SHOT"):
+        window.grab().save(os.environ["SHOT"])
+    hint = page.input.fontMetrics().horizontalAdvance(page.input.placeholderText())
+    assert not left and page.side.width() > 250 and page.input.viewport().width() > hint + 10
+
+
+def test_an_answer_goes_on_while_only_the_list_is_shown(window):
+    page, model = window.chat, window.chat.session.client
+    model.go = threading.Event()
+    say(window, "Hello?", wait=False)
+    wait_until(lambda: page.session.state == "writing")
+    page.show_browser(True)
+    model.go.set()
+    wait_until(lambda: not page.session.busy)
+    assert texts(page.session.chat)[-1] == ("assistant", "Fine.")
+
+
+def test_the_details_describe_the_open_chat(window, store):
+    page = window.chat
+    facts = lambda: [page.facts[name].text() for name in ("Messages", "About", "Style", "Saved")]
+    assert facts() == ["0", "No selected text", "General", "Not yet"] and not page.delete_button.isVisible()
+    page.start([Message("source", "Hi", "Mail - Outlook")], "Reply", "email")
+    wait_until(lambda: not page.session.busy)
+    assert facts() == ["2", "Text from Outlook", "Email help", "Yes, encrypted"] and page.delete_button.isVisible()
+    window.toggle_private()
+    say(window, "More")
+    assert facts()[3] == "Only the first part"
+    page.start(text="Private")
+    wait_until(lambda: not page.session.busy)
+    assert facts()[3] == "No"
 
 
 # -- together with the rest of the app -----------------------------------------------------------

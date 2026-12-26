@@ -15,7 +15,7 @@ from . import shortcuts
 from .domain import (Action, Provider, DEFAULT_EXCLUDED_TITLES, MAX_ACTIONS_PER_FACE, RECOMMENDED_PROMPTS,
                      make_id, normalized_base_url)
 from .history_ui import RecordView
-from .labels import METRIC_CAPTIONS, STATUS_ORDER, clock_text, day_text, status_label
+from .labels import CUT_WARNING, METRIC_CAPTIONS, STATUS_ORDER, clock_text, day_text, status_label
 from .lists import Row, RowList, RowPainter, StateRowPainter, TextRowPainter
 from .theme import theme
 from .icons import icon, app_icon, action_tile
@@ -243,7 +243,7 @@ class MainWindow(QMainWindow):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
         if index == 9:
-            self.chat.input.setFocus()
+            (self.chat.wide_list if self.chat.browser.isVisible() else self.chat.input).setFocus()
         if index in (0, 1):
             self.refresh()
         if index == 3:
@@ -504,6 +504,9 @@ class MainWindow(QMainWindow):
         self.scratch_state = label("", "statusGood")
         self.scratch_state.hide()
         head.addWidget(self.scratch_state)
+        self.scratch_warning = label(CUT_WARNING, "error", True)
+        self.scratch_warning.hide()
+        body.addWidget(self.scratch_warning)
         foot = QHBoxLayout()
         copy = button("Copy", icon_name="copy")
         copy.clicked.connect(self.copy_scratchpad_result)
@@ -930,9 +933,11 @@ class MainWindow(QMainWindow):
         bar.setValue(bar.maximum())  # follow the newest words
         self._set_scratch_state("Writing…", "statusWarn")
 
-    def scratch_complete(self, text):
+    def scratch_complete(self, text, cut=False):
         self.scratch_result.setPlainText(text)
-        self._set_scratch_state("Done", "statusGood")
+        self._set_scratch_state("May be incomplete" if cut else "Done", "statusWarn" if cut else "statusGood")
+        self.scratch_state.setToolTip(CUT_WARNING if cut else "")
+        self.scratch_warning.setVisible(cut)
         self.refresh()
 
     def scratch_error(self, message):
@@ -940,6 +945,7 @@ class MainWindow(QMainWindow):
         MessageBox.warning(self, "Transformation failed", message)
 
     def _set_scratch_state(self, text, style):
+        self.scratch_warning.hide()
         self.scratch_state.setText(text)
         self.scratch_state.show()
         self.scratch_state.setObjectName(style)

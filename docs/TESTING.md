@@ -17,7 +17,7 @@ Covered:
 - Real HTTP E2E against a localhost mock server (no paid API calls).
 - Offscreen dashboard navigation, transformation submission, clipboard actions, history search/filter/favorite/reuse, privacy summaries and empty states (only if PySide6 installed).
 - Layout bounds for all ten screens at 920×620, 1360×880 and 1920×1080; scalable vector icon rendering at 1×/2×; preview footer bounds, edited-output copying and replacement-failure controls.
-- `tests/test_chat.py`: what is sent and left out in a long chat, saving and encryption, private mode during a chat, stop, try again, failure, quitting during an answer, a chat and Rephrase at the same time, and layout checks in both themes and three fonts.
+- `tests/test_chat.py`: what is sent and left out in a long chat, saving and encryption, private mode during a chat, stop, try again, failure, quitting during an answer, a chat and Rephrase at the same time, folding and closing the side panel, the list-only view, and layout checks in both themes and three fonts.
 - Insights analytics tests cover all-history batching beyond 800 entries, refresh snapshot boundaries, failed/cancelled/unused result denominators, locked content, local dates and streaks. UI tests cover both Insights tabs, calendar colors and keyboard navigation, privacy/deletion refresh and error recovery.
 - A second process relaunches the hidden dashboard with its current page and Scratchpad draft. Tests cover the six-slice wheel on new and upgraded databases, keep-alive opt-in in Providers, repeated checks from the tray, endpoint errors and cancellation on profile changes or quit.
 

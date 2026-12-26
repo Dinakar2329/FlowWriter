@@ -4,17 +4,18 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import re
 
-from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QFontMetricsF, QPainter, QTextCharFormat, QTextCursor
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QFontMetricsF, QKeySequence, QPainter, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QApplication, QBoxLayout, QFrame, QHBoxLayout, QSizePolicy, QTextEdit, QVBoxLayout,
                                QWidget)
 
 from .chat import CUT, FAILED, STOPPED, STYLES, Message
 from .dashboard_widgets import (BottomFade, ElideLabel, IconView, PaneSplitter, SelectField, SoftScrollArea, button,
-                                divider, icon_button, label)
+                                divider, icon_button, label, page_heading)
 from .dialogs import MessageBox
 from .icons import icon
 from .insights import split_source
+from .labels import clock_text, day_text, when
 from .lists import Row, RowList, RowPainter
 from .reading import FlowText
 from .theme import theme
@@ -59,7 +60,7 @@ def group_name(iso: str) -> str:
 
 
 class ChatRowPainter(RowPainter):
-    """The name of a chat, with a note at the right when it is not saved."""
+    """The name of a chat, then how long it is if there is room for that, and a note or the time at the right."""
 
     HEIGHT = 34
 
@@ -68,13 +69,64 @@ class ChatRowPainter(RowPainter):
         if row.hint:
             painter.setFont(theme.font(12))
             painter.setPen(theme.color("mut"))
-            wide = painter.fontMetrics().horizontalAdvance(row.hint) + 2
+            widest = "30 Mmm 2000" if row.about else ""         # one width for all rows, so the counts line up
+            wide = max(painter.fontMetrics().horizontalAdvance(text) for text in (row.hint, widest)) + 2
             painter.drawText(QRectF(right - wide, box.top(), wide, box.height()), Qt.AlignVCenter | Qt.AlignRight, row.hint)
             right -= wide + 8
         painter.setFont(theme.font(14))
         painter.setPen(theme.color("ink"))
-        painter.drawText(QRectF(left, box.top(), right - left, box.height()), Qt.AlignVCenter | Qt.TextSingleLine,
-                         painter.fontMetrics().elidedText(row.name, Qt.ElideRight, int(right - left)))
+        room = right - left - (130 if row.about else 0)
+        name = painter.fontMetrics().elidedText(row.name, Qt.ElideRight, int(room))
+        painter.drawText(QRectF(left, box.top(), room, box.height()), Qt.AlignVCenter | Qt.TextSingleLine, name)
+        if row.about:
+            painter.setFont(theme.font(13))
+            painter.setPen(theme.color("mut"))
+            painter.drawText(QRectF(right - 130, box.top(), 120, box.height()), Qt.AlignVCenter | Qt.AlignRight, row.about)
+
+
+class WideChatRowPainter(ChatRowPainter):
+    HEIGHT = 42
+
+
+class Section(QWidget):
+    """Half of the side panel. Clicking its name folds it to one line, so the other half gets the room."""
+
+    toggled = Signal()
+
+    def __init__(self, title: str, height: int, *controls):
+        super().__init__()
+        self.name, self.line = title, height
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        head = QWidget()
+        head.setFixedHeight(height)
+        row = QHBoxLayout(head)
+        row.setContentsMargins(6, 0, 8, 0)
+        row.setSpacing(2)
+        self.fold_button = button(title)
+        self.fold_button.setObjectName("sectionName")
+        self.fold_button.setIconSize(QSize(14, 14))
+        self.fold_button.clicked.connect(self.toggled)
+        row.addWidget(self.fold_button)
+        row.addStretch()
+        for control in controls:
+            row.addWidget(control)
+        outer.addWidget(head)
+        self.body = QWidget()
+        outer.addWidget(self.body, 1)
+        self.set_open(True)
+
+    @property
+    def open(self) -> bool:
+        return not self.body.isHidden()
+
+    def set_open(self, on: bool) -> None:
+        self.body.setVisible(on)
+        self.setMinimumHeight(self.line + (90 if on else 0))
+        self.setMaximumHeight(16777215 if on else self.line)
+        self.fold_button.setIcon(icon("chevron-down" if on else "chevron", "mut"))
+        self.fold_button.setToolTip(f"{'Close' if on else 'Open'} {self.name.lower()}")
 
 
 class StateDot(QWidget):
@@ -261,8 +313,9 @@ class ComposerText(QTextEdit):
 
 
 class ChatPage(QWidget):
-    LIST_WIDTH = 206
+    SIDE_WIDTH, DETAILS_HEIGHT = 250, 270
     READING_WIDTH = 760
+    FACTS = ("Last message", "Messages", "About", "Style", "Saved")
 
     def __init__(self, store, session):
         super().__init__()
@@ -283,28 +336,19 @@ class ChatPage(QWidget):
     def _build(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        self.panes = PaneSplitter(self.store, "chat")
+        self.panes = PaneSplitter(self.store, "chat_side", keep=1)
         outer.addWidget(self.panes)
-        side = QWidget()
-        side.setMinimumWidth(150)
-        column = QVBoxLayout(side)
-        column.setContentsMargins(12, 14, 4, 8)
-        column.setSpacing(6)
-        self.new_button = button("New chat", icon_name="plus")
-        self.new_button.clicked.connect(lambda: self.start())
-        column.addWidget(self.new_button)
-        self.list = RowList(ChatRowPainter, "Your chats")
-        self.list.itemClicked.connect(lambda item: self._open(item.data(Qt.UserRole).key))
-        self.list.itemActivated.connect(lambda item: self._open(item.data(Qt.UserRole).key))
-        BottomFade(self.list)
-        column.addWidget(self.list, 1)
-        self.panes.addWidget(side)
-
+        self.browser = self._build_browser()
+        outer.addWidget(self.browser)
+        self.browser.hide()
         main = QWidget()
-        main.setMinimumWidth(360)
+        main.setMinimumWidth(430)                       # room to write beside the style and Send
         self.panes.addWidget(main)
-        self.panes.setStretchFactor(1, 1)
-        self.panes.place(self.LIST_WIDTH)
+        self.side = self._build_side()
+        self.panes.addWidget(self.side)
+        self.panes.setStretchFactor(0, 1)
+        self.panes.setStretchFactor(1, 0)
+        self.panes.place(self.SIDE_WIDTH)
         body = QVBoxLayout(main)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
@@ -319,9 +363,13 @@ class ChatPage(QWidget):
         row.addWidget(self.dot)
         self.model = label("", "muted")
         row.addWidget(self.model)
-        self.delete_button = icon_button("trash", "Delete this chat")
-        self.delete_button.clicked.connect(self._delete)
-        row.addWidget(self.delete_button)
+        row.addSpacing(4)
+        self.new_button = icon_button("plus", "New chat")
+        self.new_button.clicked.connect(lambda: self.start())
+        row.addWidget(self.new_button)
+        self.panel_button = icon_button("panel", "Show details and your chats")
+        self.panel_button.clicked.connect(lambda: self.show_side(True))
+        row.addWidget(self.panel_button)
         body.addWidget(head)
         body.addWidget(divider())
 
@@ -419,7 +467,7 @@ class ChatPage(QWidget):
         self.style_choice.setAccessibleName("How to answer")
         for key, style in STYLES.items():
             self.style_choice.addItem(style[0], key)
-        self.style_choice.currentIndexChanged.connect(lambda _i: self.session.set_style(self.style_choice.currentData()))
+        self.style_choice.currentIndexChanged.connect(self._style_chosen)
         line.addWidget(self.style_choice, 0, Qt.AlignBottom)
         self.send_button = button("Send", True)
         self.send_button.clicked.connect(self._send)
@@ -429,9 +477,134 @@ class ChatPage(QWidget):
         line.addWidget(self.stop_button, 0, Qt.AlignBottom)
         below.addWidget(self.composer)
         body.addLayout(below)
+        self.panel_button.setVisible(self.side.isHidden())
         self.empty.installEventFilter(self)
         self.area.viewport().installEventFilter(self)
         self._show_send()
+
+    def _build_side(self) -> QWidget:
+        """Details of the open chat above, all chats below. Either can be folded, and the whole panel closed."""
+        side = QWidget()
+        side.setMinimumWidth(200)
+        column = QVBoxLayout(side)
+        column.setContentsMargins(0, 0, 0, 0)
+        close = icon_button("close", "Close this panel")
+        close.clicked.connect(lambda: self.show_side(False))
+        self.close_side = close
+        self.details = Section("Details", 56, close)
+        self.all_button = icon_button("expand", "Show only the list of chats")
+        self.all_button.clicked.connect(lambda: self.show_browser(True))
+        self.chats = Section("Chats", 44, self.all_button)
+        self.halves = PaneSplitter(self.store, "chat_details", orientation=Qt.Vertical)
+        for section in (self.details, self.chats):
+            self.halves.addWidget(section)
+            section.toggled.connect(lambda s=section: self._fold(s))
+        self.halves.setStretchFactor(0, 0)
+        self.halves.setStretchFactor(1, 1)
+        column.addWidget(self.halves)
+
+        inside = QVBoxLayout(self.details.body)
+        inside.setContentsMargins(0, 0, 0, 0)
+        area = SoftScrollArea()
+        area.setWidgetResizable(True)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setAccessibleName("Details of this chat")
+        area.viewport().setAutoFillBackground(False)
+        inside.addWidget(area)
+        page = QWidget()
+        page.setObjectName("page")
+        area.setWidget(page)
+        facts = QVBoxLayout(page)
+        facts.setContentsMargins(14, 0, 14, 10)
+        facts.setSpacing(3)
+        self.full_title = label("", "h3", True)
+        facts.addWidget(self.full_title)
+        facts.addSpacing(5)
+        self.facts = {}
+        for name in self.FACTS:
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 2, 0, 2)
+            line.setSpacing(12)
+            line.addWidget(label(name, "muted"))
+            self.facts[name] = ElideLabel("", "small")
+            self.facts[name].setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            line.addWidget(self.facts[name], 1)
+            facts.addLayout(line)
+        facts.addSpacing(8)
+        self.delete_button = button("Delete chat", icon_name="trash")
+        self.delete_button.setObjectName("danger")
+        self.delete_button.setIcon(icon("trash", "bad"))
+        self.delete_button.clicked.connect(self._delete)
+        facts.addWidget(self.delete_button, 0, Qt.AlignLeft)
+        facts.addStretch()
+
+        inside = QVBoxLayout(self.chats.body)
+        inside.setContentsMargins(6, 0, 6, 6)
+        self.list = self._chat_list(ChatRowPainter)
+        inside.addWidget(self.list)
+        side.setVisible(self.store.get_pref("chat_side_open", "true") == "true")
+        folded = self.store.get_pref("chat_side_folded", "")
+        for section in (self.details, self.chats):
+            section.set_open(section.name != folded)
+        self._share_height()
+        return side
+
+    def _build_browser(self) -> QWidget:
+        """Only the list of chats, over the whole page."""
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(28, 22, 28, 16)
+        column.setSpacing(12)
+        new = button("New chat", icon_name="plus")
+        new.clicked.connect(lambda: self.start())
+        self.close_browser = icon_button("close", "Back to the open chat (Esc)")
+        self.close_browser.clicked.connect(lambda: self.show_browser(False))
+        self.chat_count = label("", "muted")
+        column.addLayout(page_heading("Chats", self.chat_count, new, self.close_browser))
+        self.wide_list = self._chat_list(WideChatRowPainter)
+        column.addWidget(self.wide_list, 1)
+        QShortcut(QKeySequence("Esc"), page, activated=lambda: self.show_browser(False), context=Qt.WidgetWithChildrenShortcut)
+        return page
+
+    def _chat_list(self, painter) -> RowList:
+        rows = RowList(painter, "Your chats")
+        rows.itemClicked.connect(lambda item: self._open(item.data(Qt.UserRole).key))
+        rows.itemActivated.connect(lambda item: self._open(item.data(Qt.UserRole).key))     # Enter
+        BottomFade(rows)
+        return rows
+
+    # -- what is on screen ---------------------------------------------------------------
+    def show_side(self, on: bool) -> None:
+        self.store.set_pref("chat_side_open", "true" if on else "false")
+        if on:
+            self.panes.place(self.SIDE_WIDTH)
+        self.side.setVisible(on)
+        self.panel_button.setVisible(not on)        # one way to close it and one to open it, in the same corner
+        (self.close_side if on else self.input).setFocus()
+
+    def _fold(self, section: Section) -> None:
+        """Fold or unfold one half. Folding the only open one opens the other, so the panel is never empty."""
+        other = self.chats if section is self.details else self.details
+        section.set_open(not section.open)
+        if not section.open:
+            other.set_open(True)
+        folded = next((s.name for s in (self.details, self.chats) if not s.open), "")
+        self.store.set_pref("chat_side_folded", folded)
+        self._share_height()
+
+    def _share_height(self) -> None:
+        """Give the room of a folded half to the other one."""
+        both = self.details.open and self.chats.open
+        self.halves.handle(1).setEnabled(both)          # nothing to resize while one of them is folded
+        if both:
+            self.halves.place(self.DETAILS_HEIGHT)
+        else:
+            self.halves.setSizes([10_000 if s.open else s.line for s in (self.details, self.chats)])
+
+    def show_browser(self, on: bool) -> None:
+        self.panes.setVisible(not on)
+        self.browser.setVisible(on)
+        (self.wide_list if on else self.input).setFocus()
 
     def _tool(self, text, icon_name, action):
         item = button(text)
@@ -443,17 +616,25 @@ class ChatPage(QWidget):
     # -- the list ------------------------------------------------------------------------
     def load_list(self) -> None:
         self._listed = self.session.listed()
-        rows, group = [], None
+        rows, wide, group = [], [], None
         for chat in self._listed:
             name = group_name(chat.updated_at)
             if name != group:
                 rows.append(Row(name, heading=True))
+                wide.append(Row(name, heading=True))
                 group = name
-            rows.append(Row(chat.title, hint="" if chat.id is not None else "Not saved", key=self._key(chat)))
-        place = self.list.verticalScrollBar().value()
-        self.list.fill(rows)
-        self.list.select(self._key(self.session.chat))
-        self.list.verticalScrollBar().setValue(place)
+            saved = chat.id is not None
+            rows.append(Row(chat.title, hint="" if saved else "Not saved", key=self._key(chat)))
+            at = clock_text(chat.updated_at) if name in ("Today", "Yesterday") else day_text(chat.updated_at)
+            wide.append(Row(chat.title, f"{chat.size} message{'' if chat.size == 1 else 's'}" if saved else "Not saved",
+                            hint=at, key=self._key(chat)))
+        for shown, content in ((self.list, rows), (self.wide_list, wide)):
+            place = shown.verticalScrollBar().value()
+            shown.fill(content or [Row("No chats yet", heading=True)])
+            shown.select(self._key(self.session.chat))
+            shown.verticalScrollBar().setValue(place)
+        count = len(self._listed)
+        self.chat_count.setText(f"{count:,} chat{'' if count == 1 else 's'}. Click one to open it.")
 
     @staticmethod
     def _key(chat):
@@ -465,8 +646,10 @@ class ChatPage(QWidget):
             return
         if not self.session.open(chat):
             self.list.select(self._key(self.session.chat))
+            self.wide_list.select(self._key(self.session.chat))
             MessageBox.warning(self, "Chat not opened", "This chat cannot be read. The key it was saved with is missing or has changed.")
-        self.input.setFocus()
+            return
+        self.show_browser(False)
 
     def _delete(self) -> None:
         if MessageBox.question(self, "Delete chat", "Delete this chat? This cannot be undone.",
@@ -476,6 +659,7 @@ class ChatPage(QWidget):
     # -- writing -------------------------------------------------------------------------
     def start(self, messages: list[Message] | None = None, text: str = "", style: str | None = None) -> None:
         """Begin a new chat, about `messages` if there are any, and send `text` if there is any."""
+        self.show_browser(False)
         self.session.new(messages, style)
         if text:
             self.session.send(text)
@@ -486,6 +670,10 @@ class ChatPage(QWidget):
         self.input.setPlainText(text)
         self.input.moveCursor(QTextCursor.End)
         self.input.setFocus()
+
+    def _style_chosen(self, *_args) -> None:
+        self.session.set_style(self.style_choice.currentData())
+        self._show_details()
 
     def _send(self) -> None:
         if self._ask(self.input.toPlainText()):
@@ -507,7 +695,8 @@ class ChatPage(QWidget):
         index = self.style_choice.findData(self.session.chat.style)
         self.style_choice.setCurrentIndex(max(0, index))
         self._sync()
-        self.list.select(self._key(self.session.chat))
+        for shown in (self.list, self.wide_list):
+            shown.select(self._key(self.session.chat))
 
     def _sync(self) -> None:
         """Show the messages of the open chat, leaving alone those that are already on screen."""
@@ -549,7 +738,7 @@ class ChatPage(QWidget):
         self.shorter.setVisible(last == "assistant")
         self.questions.setVisible(bool(messages) and all(m.role == "source" for m in messages))
         self.title.setText(session.chat.title or "New chat")
-        self.delete_button.setVisible(session.chat.started)
+        self._show_details()
         self._show_model()
         notes = []
         if session.left_out:
@@ -559,6 +748,19 @@ class ChatPage(QWidget):
         self.note.setText(" ".join(notes))
         self.note.setVisible(bool(notes))
         self._show_send()
+
+    def _show_details(self) -> None:
+        chat = self.session.chat
+        source = next((m for m in chat.messages if m.role == "source"), None)
+        app = split_source(source.app)[0] if source and source.app else ""
+        self.full_title.setText(chat.title or "New chat")
+        values = (when(chat.updated_at) if chat.updated_at else "None yet", f"{chat.size}",
+                  f"Text from {app}" if app else "Selected text" if source else "No selected text", STYLES[chat.style][0],
+                  ("Only the first part" if chat.id is not None else "No") if chat.private
+                  else "Yes, encrypted" if chat.id is not None else "Not yet")
+        for name, value in zip(self.FACTS, values):
+            self.facts[name].setText(value)
+        self.delete_button.setVisible(chat.started)
 
     def _show_model(self) -> None:
         model = self.store.active_profile().model

@@ -25,6 +25,11 @@ METRIC_CAPTIONS = {
 }
 
 
+# Shown with a result when the model's memory was too small for the text.
+CUT_WARNING = ("This text may be too long for the model, so part of the result can be missing or wrong. "
+               "Compare it with your text, or select a shorter part.")
+
+
 def status_label(status: str) -> str:
     return STATUS_LABELS.get(status, (status or "").title())
 

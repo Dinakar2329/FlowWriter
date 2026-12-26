@@ -15,6 +15,7 @@ from .dashboard_widgets import ElideLabel, IconView
 from .glass import paint_shadow
 from .icons import action_tile, icon
 from .radial import clamp_into, screen_bounds
+from .labels import CUT_WARNING
 from .theme import theme
 
 CORRECTIONS = frozenset({"rephrase", "fix grammar"})    # tools that keep the text, so single changes can be shown
@@ -264,8 +265,8 @@ class PreviewPopupCard(QWidget):
         if first or self.preview_box.height() != before:
             self._refit()
 
-    def show_result(self, text: str, source: str = "", latency_ms: int | None = None) -> None:
-        """`source` is the original text, given so that a correction can show what it changed."""
+    def show_result(self, text: str, source: str = "", latency_ms: int | None = None, cut: bool = False) -> None:
+        """`source` is the original text, given so that a correction can show what it changed. `cut`: it may be incomplete."""
         self._state = "result"
         self.preview_box.setReadOnly(False)
         self._set_text(text)
@@ -273,8 +274,9 @@ class PreviewPopupCard(QWidget):
         mark_changes(self.preview_box, places)
         self.status_label.setText(status)
         self._fit_preview_height()
-        self._set_primary("Replace", "Replace the selected text (Ctrl+Enter)")
-        self._set_visible_parts(preview=True, copy=True, primary=True)
+        self.error_label.setText(CUT_WARNING)
+        self._set_primary("Replace anyway" if cut else "Replace", "Replace the selected text (Ctrl+Enter)")
+        self._set_visible_parts(preview=True, copy=True, primary=True, error=cut)
         self._present(self._anchor)
 
     def show_replace_failed(self, reason="", retry=False) -> None:

@@ -29,7 +29,7 @@ SLOW_REPLY_MS = 6_000   # a loaded model starts within about a second
 class WorkerEvents(QObject):
     progress = Signal(int, str)
     thinking = Signal(int)
-    succeeded = Signal(int, str, int)
+    succeeded = Signal(int, str, int, bool)     # request, result, milliseconds, may be incomplete
     failed = Signal(int, str, str)
     tested = Signal(str, bool)
     keep_alive_finished = Signal(str, str)
@@ -61,6 +61,7 @@ class Controller(QObject):
         self.inflight = False
         self.pending_history_id: int | None = None
         self.pending_output = ""
+        self.pending_cut = False
         self.request_id = 0
         self.cancel_event = threading.Event()
         self.threads: list[threading.Thread] = []
@@ -308,7 +309,7 @@ class Controller(QObject):
         self.card.hide()
         self.view = self.command
         self.command.set_context(self.context, self.store.actions(), self.store.active_profile().model)
-        self.command.show_finished((self.pending_action or ("Custom", ""))[0], text, self.pending_text)
+        self.command.show_finished((self.pending_action or ("Custom", ""))[0], text, self.pending_text, self.pending_cut)
 
     def _open_chat(self, messages=None, text="", style=None):
         if not self._closed:
@@ -357,6 +358,7 @@ class Controller(QObject):
         self.pending_action = (label, instruction)
         self.pending_text = text
         self.pending_output = ""
+        self.pending_cut = False
         self.pending_history_id = None
         self.pending_start = time.monotonic()
         self.pending_source_name = self.context.app_name if mode == "selection" and self.context else "Scratchpad"
@@ -393,13 +395,14 @@ class Controller(QObject):
                 events.thinking.emit(rid)
 
         def work():
+            cut = threading.Event()
             try:
                 output = self.client.generate(
                     profile, key, instruction, text,
-                    on_delta=on_delta, cancel=cancel, on_thinking=on_thinking,
+                    on_delta=on_delta, cancel=cancel, on_thinking=on_thinking, on_cut=cut.set,
                     **({"vary": True} if vary else {}),
                 )
-                events.succeeded.emit(rid, output, int((time.monotonic()-started)*1000))
+                events.succeeded.emit(rid, output, int((time.monotonic()-started)*1000), cut.is_set())
             except RequestCancelled:
                 pass
             except ProviderError as exc:
@@ -442,7 +445,7 @@ class Controller(QObject):
         else:
             self.dashboard.scratch_progress(chunk)
 
-    def _on_success(self, rid: int, output: str, latency_ms: int):
+    def _on_success(self, rid: int, output: str, latency_ms: int, cut: bool = False):
         if rid != self.request_id or self.cancel_event.is_set():
             return
         self.inflight = False
@@ -451,7 +454,7 @@ class Controller(QObject):
         action, instruction = self.pending_action or ("Custom", "")
         if instruction.strip() == SUMMARIZE_PROMPT:
             output = tidy_summary(output)
-        self.pending_output = output
+        self.pending_output, self.pending_cut = output, cut
         self.pending_history_id = self.store.log_action(
             action, source_app=(self.context.app_name if self.pending_mode == "selection" and self.context else "Scratchpad"),
             provider_name=profile.name, model=profile.model, instruction=instruction,
@@ -459,10 +462,10 @@ class Controller(QObject):
             latency_ms=latency_ms,
         )
         if self.pending_mode == "selection":
-            self.view.show_result(output, self.pending_text, latency_ms)
+            self.view.show_result(output, self.pending_text, latency_ms, cut)
             self.dashboard.refresh()
         else:
-            self.dashboard.scratch_complete(output)  # refreshes the dashboard itself
+            self.dashboard.scratch_complete(output, cut)  # refreshes the dashboard itself
 
     def _on_failure(self, rid: int, message: str, error_code: str):
         if rid != self.request_id or self.cancel_event.is_set():

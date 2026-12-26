@@ -73,6 +73,11 @@ class Chat:
     id: int | None = None           # its row; None while it is only in memory
     updated_at: str = ""
     private: bool = False           # part of it may not be saved, so nothing more of it is
+    count: int = 0                  # questions and answers, when only the title was read
+
+    @property
+    def size(self) -> int:
+        return sum(m.role != "source" for m in self.messages) or self.count
 
     @property
     def started(self) -> bool:

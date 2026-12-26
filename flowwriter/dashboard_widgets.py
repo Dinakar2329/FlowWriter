@@ -290,7 +290,7 @@ class PaneHandle(QSplitterHandle):
     """The edge between two panes: a thin line, blue while it can be dragged."""
 
     def __init__(self, splitter):
-        super().__init__(Qt.Horizontal, splitter)
+        super().__init__(splitter.orientation(), splitter)
         self.setAttribute(Qt.WA_Hover)
         self.setToolTip("Drag to resize")
 
@@ -298,14 +298,18 @@ class PaneHandle(QSplitterHandle):
         painter = QPainter(self)
         active = self.underMouse()
         if active or self.splitter().line:
-            painter.fillRect(QRect(self.width() // 2 - active, 0, 1 + active, self.height()), theme.color("acc" if active else "line"))
+            edge = QRect(self.width() // 2 - active, 0, 1 + active, self.height())
+            if self.orientation() == Qt.Vertical:
+                edge = QRect(0, self.height() // 2 - active, self.width(), 1 + active)
+            painter.fillRect(edge, theme.color("acc" if active else "line"))
 
 
 class PaneSplitter(QSplitter):
-    """Two panes side by side that the user can resize. The width of one of them is remembered."""
+    """Two panes that the user can resize, side by side or one above the other. The size of one is remembered."""
 
-    def __init__(self, store, name, line=True, gap=9):
-        super().__init__(Qt.Horizontal)
+    def __init__(self, store, name, line=True, gap=9, keep=0, orientation=Qt.Horizontal):
+        super().__init__(orientation)
+        self.keep = keep                # which pane has the remembered size: 0 the first, 1 the second
         self.line = line                # draw the edge even when the pointer is not on it
         self._store, self._name = store, "pane_width:" + name
         self.setChildrenCollapsible(False)
@@ -314,7 +318,7 @@ class PaneSplitter(QSplitter):
         self._later = QTimer(self)
         self._later.setSingleShot(True)
         self._later.setInterval(400)    # once the dragging has stopped
-        self._later.timeout.connect(lambda: self._store.set_pref(self._name, str(self.sizes()[0])))
+        self._later.timeout.connect(lambda: self._store.set_pref(self._name, str(self.sizes()[self.keep])))
 
     def createHandle(self):
         return PaneHandle(self)
@@ -323,10 +327,12 @@ class PaneSplitter(QSplitter):
         self._later.start()
 
     def place(self, default):
-        """Give the left pane its remembered width, or `default` pixels. Call it before showing a hidden pane."""
+        """Give that pane its remembered size, or `default` pixels. Call it before showing a hidden pane."""
         saved = self._store.get_pref(self._name, "")
-        left = int(saved) if saved.isdigit() else int(default)
-        self.setSizes([left, max(1, self.width() - left - self.handleWidth())])
+        size = int(saved) if saved.isdigit() and int(saved) else int(default)
+        whole = self.width() if self.orientation() == Qt.Horizontal else self.height()
+        rest = max(1, whole - size - self.handleWidth())
+        self.setSizes([rest, size] if self.keep else [size, rest])
 
 
 class SelectField(QComboBox):

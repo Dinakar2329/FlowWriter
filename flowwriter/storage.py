@@ -469,8 +469,9 @@ class Store:
     def chats(self) -> list[Chat]:
         """Every saved chat without its messages, newest first."""
         with self._lock:
-            rows = self.conn.execute("SELECT * FROM chats ORDER BY updated_at DESC, id DESC").fetchall()
-        return [Chat(self._decrypt(r["title_enc"]), r["style"], [], r["id"], r["updated_at"]) for r in rows]
+            rows = self.conn.execute("""SELECT *, (SELECT COUNT(*) FROM chat_messages m WHERE m.chat_id=chats.id AND m.role!='source') AS size
+                FROM chats ORDER BY updated_at DESC, id DESC""").fetchall()
+        return [Chat(self._decrypt(r["title_enc"]), r["style"], [], r["id"], r["updated_at"], count=r["size"]) for r in rows]
 
     def open_chat(self, chat_id: int) -> Chat | None:
         """The chat with its messages, or None when it is gone or any part of it cannot be read.

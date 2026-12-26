@@ -19,7 +19,7 @@ from typing import Callable, Iterator
 import httpx
 import ipaddress
 from urllib.parse import urlsplit
-from .chat import LARGE_WINDOW, SMALL_WINDOW
+from .chat import LARGE_WINDOW, SMALL_WINDOW, count_tokens
 from .domain import Provider, SYSTEM_RULE, WORKED_EXAMPLES, normalized_base_url, permits_key_transport
 
 MAX_INPUT_CHARS = 50_000        # selected text sent to the model
@@ -317,12 +317,23 @@ class ChatClient:
         cancel: threading.Event | None = None,
         on_thinking: Callable[[], None] | None = None,
         vary: bool = False,
+        on_cut: Callable[[], None] | None = None,
     ) -> str:
-        """`vary` asks for a different wording: at the normal low temperature a second try is nearly the same."""
+        """`vary` asks for a different wording: at the normal low temperature a second try is nearly the same.
+
+        `on_cut` is called when part of the text or of the result was probably lost for lack of room.
+        """
         payload = self._body(instruction, selected_text, profile.model, profile.stream)
         if vary:
             payload["temperature"] = VARIED_TEMPERATURE
-        return self._send(profile, key, payload, selected_text, on_delta, cancel, on_thinking)
+        result = self._send(profile, key, payload, selected_text, on_delta, cancel, on_thinking, on_cut)
+        # A server drops the beginning of a request that is too long without saying so. Asking for its limit
+        # afterwards is right even when this request had to load the model. Short texts always fit.
+        if on_cut and not (cancel and cancel.is_set()):
+            size = sum(count_tokens(m["content"]) for m in payload["messages"])
+            if size > SMALL_WINDOW // 2 and size > self.context_window(profile, key):
+                on_cut()
+        return result
 
     def chat(
         self, profile: Provider, key: str, messages: list[dict],

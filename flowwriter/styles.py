@@ -67,6 +67,9 @@ QPushButton#danger { color: $bad; }
 QPushButton#danger:disabled { color: $off; }
 QPushButton#textButton { color: $mut; background: transparent; border: 1px solid transparent; padding: 5px 7px; font-size: 9.75pt; }
 QPushButton#textButton:hover { color: $ink; background: $hover; }
+QPushButton#sectionName { background: transparent; border: 1px solid transparent; padding: 5px 8px; text-align: left; }
+QPushButton#sectionName:hover { background: $hover; }
+QPushButton#sectionName:focus { border-color: $acc; }
 QPushButton#iconButton { padding: 7px; background: transparent; border: 1px solid transparent; border-radius: 8px; }
 QPushButton#iconButton:hover { background: $hover; }
 QPushButton#iconButton:focus, QPushButton#textButton:focus { border-color: $acc; }

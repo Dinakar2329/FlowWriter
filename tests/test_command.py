@@ -188,6 +188,7 @@ def test_no_state_cuts_anything(window, look, qt_app, size, mode, font):
         ("failed", window.show_replace_failed),
         ("retry", lambda: window.show_replace_failed("The original editor could not be focused. Open it and try again.", True)),
         ("summary", lambda: (window.show_loading(at, "Summarize"), window.show_result(SUMMARY, SOURCE, 900))),
+        ("incomplete", lambda: window.show_result(SUMMARY, SOURCE, 900, True)),
         ("long summary", lambda: window.show_result(SUMMARY + "\n- " + "x" * 400 + "\n- Another request." * 20, SOURCE, 900)),
         ("error", lambda: window.show_error("The server refused the request. Check the model name on the Models page. " * 3)),
         ("long name", lambda: (window.show_loading(at, LONG_NAME), window.show_result(RESULT * 60, SOURCE, 99999))),

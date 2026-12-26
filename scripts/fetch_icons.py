@@ -32,6 +32,8 @@ ICONS = {
     "explain": "lightbulb", "custom": "pencil-simple",
     # command window
     "cursor": "cursor-text", "circle": "circle",
+    # chat
+    "panel": "square-split-horizontal",
 }
 WEIGHTS = ("", "-bold", "-fill")
 OUT = Path(__file__).resolve().parents[1] / "flowwriter" / "phosphor_icons.py"

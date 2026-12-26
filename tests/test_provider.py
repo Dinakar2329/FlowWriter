@@ -162,3 +162,23 @@ def test_echoed_boundaries_are_removed_however_the_reply_is_split(reply, expecte
 def test_a_boundary_lookalike_in_the_users_own_text_is_kept():
     client = ChatClient(httpx.MockTransport(lambda _: _reply("Rename <source_id> today.")))
     assert client.generate(P, "", "Refine", "rename <source_id> today") == "Rename <source_id> today."
+
+
+@pytest.mark.parametrize("words, reason, limit, warned", [
+    (50, "stop", 4096, False), (50, "length", 4096, True),      # the server says it ran out of room
+    (6000, "stop", 4096, True), (6000, "stop", 16384, False),   # it dropped the beginning and did not say so
+])
+def test_a_text_too_long_for_the_model_is_noticed(words, reason, limit, warned):
+    asked = []
+
+    def server(request):
+        asked.append(request.url.path)
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": "m", "context_length": limit}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Done."}, "finish_reason": reason}]})
+
+    seen = []
+    client = ChatClient(transport=httpx.MockTransport(server))
+    profile = Provider("a", "Local", "http://localhost:11434/v1", "m", False)
+    assert client.generate(profile, "", "Fix it.", "word " * words, on_cut=lambda: seen.append(1)) == "Done."
+    assert bool(seen) == warned and ("/api/ps" in asked) == (words > 50)    # a short text costs no extra request
