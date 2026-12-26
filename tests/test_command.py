@@ -73,7 +73,7 @@ def test_typing_finds_actions_and_pages_and_offers_your_own_instruction(window):
     chosen, pages = QSignalSpy(window.action_chosen), QSignalSpy(window.page_requested)
     window.show_list()
     window.search.setText("GRAM")
-    assert names(window) == ["Fix Grammar", "GRAM"]
+    assert names(window) == ["Fix Grammar", "GRAM", "GRAM"]     # run it as an instruction, or ask it in chat
     window.search.setText("make it polite for the vendor")
     window._run_current()
     assert chosen.at(0) == ["Custom", "make it polite for the vendor"]
@@ -85,19 +85,22 @@ def test_typing_finds_actions_and_pages_and_offers_your_own_instruction(window):
 def test_every_place_opens_the_page_it_names(window):
     from flowwriter.command import PLACES
     from flowwriter.dashboard import MainWindow  # noqa: F401  (the page order lives there)
-    order = ["Home", "History", "Scratchpad", "Actions", "Models", "Privacy", "Insights", "Shortcuts", "Personalization"]
+    order = ["Home", "History", "Scratchpad", "Actions", "Models", "Privacy", "Insights", "Shortcuts", "Personalization", "Chat"]
     same = {"Dashboard": "Home", "Edit actions": "Actions"}
     assert {name: order[page] for name, _a, _t, page, _f in PLACES} == {name: same.get(name, name) for name, *_ in PLACES}
 
 
-def test_without_selected_text_only_pages_are_offered(window):
+def test_without_selected_text_only_pages_and_chat_are_offered(window):
     window.set_context(None, actions(), "model", "The clipboard is busy.")
     window.show_list()
-    assert names(window) == ["Scratchpad", "History", "Dashboard"] and window.picked_text.text() == "The clipboard is busy."
+    assert names(window) == ["Chat", "Scratchpad", "History", "Dashboard"] and window.picked_text.text() == "The clipboard is busy."
     window.search.setText("rephrase")
-    assert names(window) == [] and not window.run_btn.isVisible()
-    window._run_current()
+    assert names(window) == ["rephrase"]    # there is nothing to run it on, so it can only be asked in chat
     window._run_numbered(1)                 # nothing to run, and no error
+    asked = []
+    window.chat_requested.connect(asked.append)
+    window._run_current()
+    assert asked == ["rephrase"] and not window.isVisible()
 
 
 @pytest.mark.parametrize("text, kinds", [

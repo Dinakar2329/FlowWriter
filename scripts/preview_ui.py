@@ -21,6 +21,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication
 
+from flowwriter.chat import Chat, Message, title_for
 from flowwriter.dashboard import MainWindow
 from flowwriter.dialogs import MessageBox
 from flowwriter.styles import configure_theme
@@ -46,7 +47,7 @@ class PreviewKeychain:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("artifacts/overview.png"))
-    parser.add_argument("--page", type=int, choices=range(9), default=0)
+    parser.add_argument("--page", type=int, choices=range(10), default=0)
     parser.add_argument("--native", action="store_true", help="use the real platform style instead of offscreen")
     parser.add_argument("--width", type=int, default=1360)
     parser.add_argument("--height", type=int, default=880)
@@ -94,7 +95,19 @@ def main():
                         created = datetime.now(timezone.utc) - timedelta(days=days_ago)
                         with store.conn:
                             store.conn.execute("UPDATE history SET created_at=? WHERE id=?", (created.isoformat(), row_id))
+        if args.page == 9 and not args.empty:
+            for style, question, answer in (
+                ("simple", "What does a 403 error mean?", "It means you are not allowed to open the page.\n\nWhat to check:\n- Are you signed in with the right account?\n- Did your access change?"),
+                ("email", "Help me reply. The first draft is ready, the review is on Thursday.",
+                 "Hi Sam,\n\nThe first draft is ready, and we will review it together on Thursday. [Name] will send the final numbers.\n\nRegards,\n[Your name]"),
+            ):
+                messages = [Message("user", question), Message("assistant", answer)]
+                if style == "email":
+                    messages.insert(0, Message("source", "Hi,\n\nIs the first draft ready? When do we review it, and who sends the final numbers?\n\nThanks,\nSam", "Preview - Mail"))
+                store.save_chat(Chat(title_for(messages), style, messages))
         window = MainWindow(store, SecretVault(PreviewKeychain()))
+        if args.page == 9 and not args.empty:
+            window.chat._open(window.chat.list.keys()[0])
         window.resize(args.width, args.height)
         window.navigate(args.page)
         if args.page == 6 and args.insights_tab == "writing":

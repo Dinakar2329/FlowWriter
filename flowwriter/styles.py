@@ -18,6 +18,13 @@ QWidget#page, QScrollArea, QStackedWidget { background: transparent; }
 QFrame#workspace { background: $win; border: none; }
 QFrame#sidebar { background: $nav; border: none; border-right: 1px solid $line; }
 QFrame#surface, QFrame#surfaceMuted { background: $pane; border: 1px solid $line; border-radius: 12px; }
+QFrame#bubble { background: $key; border: none; border-radius: 14px; }
+QFrame#answer { background: transparent; border: none; }
+QFrame#composer { background: $field; border: 1px solid $edge; border-radius: 12px; }
+QFrame#composer[active="true"] { border-color: $acc; }
+QTextEdit#composerText, QTextEdit#composerText:focus { background: transparent; border: none; padding: 0; font-size: 11.25pt; }
+QComboBox#quiet, QComboBox#quiet:focus { background: transparent; border: 1px solid transparent; color: $mut; font-size: 9.75pt; padding-left: 6px; padding-right: 24px; }
+QComboBox#quiet:hover, QComboBox#quiet:focus { color: $ink; }
 QFrame#divider { background: $line; border: none; }
 QLabel { background: transparent; border: none; }
 QLabel#logo { font-weight: 600; font-size: 12.75pt; letter-spacing: -0.3px; }
@@ -48,6 +55,9 @@ QPushButton#primary:disabled { background: $key; border-color: $key; color: $off
 QPushButton#heroButton { background: #FFFFFF; color: #16203F; border: 1px solid #FFFFFF; }
 QPushButton#heroButton:hover { background: #E9EEFF; border-color: #E9EEFF; }
 QPushButton#heroButton:focus { border-color: #8FB0FF; }
+QPushButton#heroGhost { background: rgba(255, 255, 255, 36); color: #FFFFFF; border: 1px solid rgba(255, 255, 255, 70); }
+QPushButton#heroGhost:hover { background: rgba(255, 255, 255, 56); }
+QPushButton#heroGhost:focus { border-color: #FFFFFF; }
 QPushButton#navButton, QPushButton#navActive { border: 1px solid transparent; padding: 6px 10px; border-radius: 8px; text-align: left; }
 QPushButton#navButton { font-weight: 400; background: transparent; }
 QPushButton#navButton:hover { background: $hover; }

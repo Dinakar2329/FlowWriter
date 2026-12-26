@@ -1,6 +1,6 @@
 # Security & privacy model
 
-**Default:** selected input, transformed output and instruction are encrypted in SQLite using Fernet before persistence; secret key is saved in OS keychain. History is disabled when secure key storage cannot be established. Provider API keys go to OS keyring and are held in memory during requests. No user content is sent until the user runs an action.
+**Default:** selected input, transformed output and instruction are encrypted in SQLite using Fernet before persistence; secret key is saved in OS keychain. History is disabled when secure key storage cannot be established. Provider API keys go to OS keyring and are held in memory during requests. No user content is sent until the user runs an action or sends a chat message.
 
 - **Trust boundary:** selected text may contain malicious instructions. The prompt explicitly labels it as untrusted data, though LLM prompt-injection resistance is not guaranteed.
 - **Transport:** API keys only travel over HTTPS or localhost HTTP. Keyless LAN inference supports HTTP. A compromised local model or endpoint can still access everything sent to it.
@@ -16,7 +16,8 @@
 - **Memory:** while a history entry is on screen its text is held in plain form in widget memory. Only the visible page (20 entries) is decrypted. Text search decrypts in batches and keeps only the matching ids.
 - **Sensitive controls:** the application cannot reliably identify all password/secure fields across arbitrary applications. Window-title exclusions are a user-controllable mitigation, not a guarantee. Do not process secrets, financial credentials, private chat messages or protected records without the necessary organizational authorization.
 - **Local storage:** content encrypted; metadata such as model IDs and action/status/timestamps not encrypted; window titles are encrypted. Full disk encryption is recommended. Backing up only the SQLite file is insufficient without a matching history key.
-- **Private mode:** prevents **new SQLite history entries**, not model API calls or clipboard access.
+- **Chat:** titles, messages and window titles are encrypted; the style, the time of the last message and how many messages there are, are not. Selected text is sent as marked material, not as instructions, which lowers but does not remove prompt-injection risk. A chat with a part that cannot be decrypted is not opened, so no placeholder text reaches the model. A missing history key is not replaced while there are saved chats.
+- **Private mode:** prevents **new SQLite history entries and chat messages**, not model API calls or clipboard access.
 - **No telemetry, tracking, background service or local HTTP endpoint** is started by the main application; the optional mock server binds only to 127.0.0.1 when manually launched.
 - **Logging:** no raw text or provider errors are written to disk by default. No custom crash reporter.
 - **Dependencies:** use trusted package sources. PyInstaller app bundles remain unsigned until a maintainer signs them with a code-signing certificate (not done: no certificate is held). CI actions are pinned to commit hashes, the workflow has read-only permissions, and `requirements.lock` pins every dependency with hashes (regenerate with `uv pip compile pyproject.toml --extra test --extra build --universal --generate-hashes --python-version 3.12 -o requirements.lock`). PySide6 uses Qt's open-source licensing terms; validate obligations when redistributing.

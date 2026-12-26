@@ -81,8 +81,8 @@ def test_status_names_are_the_same_everywhere(dashboard, qt_app):
 def test_navigation_names_match_page_headings(dashboard, qt_app):
     from PySide6.QtWidgets import QLabel
     for index, name in enumerate(dashboard.page_names):
-        if name in ("Home", "History"):
-            continue                                            # Home greets, History uses the room for its list
+        if name in ("Home", "History", "Chat"):
+            continue                                            # Home greets; History and Chat use the room for their list
         dashboard.navigate(index)
         headings = [item.text() for item in dashboard.pages.currentWidget().widget().findChildren(QLabel)
                     if item.objectName() == "h1"]
@@ -619,6 +619,7 @@ def test_the_list_and_the_form_scroll_alone_and_save_stays_in_view(dashboard, qt
     rows = {3: dashboard.action_list, 4: dashboard.provider_list}[page]
     save = next(b for b in outer.findChildren(QPushButton) if b.text() in ("Save action", "Save and use"))
     wait_until(lambda: form.verticalScrollBar().maximum() > 0 and rows.verticalScrollBar().maximum() > 0)
+    rows.verticalScrollBar().setValue(0)                        # it opens at the provider in use, wherever that is
     before = save.mapTo(dashboard, QPoint())
 
     def turn(area):

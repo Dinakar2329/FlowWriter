@@ -79,7 +79,7 @@ def test_all_navigation_controls_work(dashboard, qt_app):
     from PySide6.QtTest import QTest
 
     expected = ["Home", "History", "Scratchpad", "Actions", "Models", "Privacy", "Insights", "Shortcuts",
-                "Personalization"]
+                "Personalization", "Chat"]
     assert dashboard.page_names == expected
     for index, control in enumerate(dashboard.nav_buttons):
         assert control.accessibleName() == expected[index]
@@ -87,7 +87,7 @@ def test_all_navigation_controls_work(dashboard, qt_app):
         QTest.mouseClick(control, Qt.LeftButton)
         flush_ui(qt_app)
         assert dashboard.pages.currentIndex() == index
-        assert [item.isChecked() for item in dashboard.nav_buttons] == [i == index for i in range(9)]
+        assert [item.isChecked() for item in dashboard.nav_buttons] == [i == index for i in range(10)]
 
 
 @pytest.mark.parametrize("custom", [False, True])
@@ -177,10 +177,11 @@ def test_pages_fit_supported_window_sizes(dashboard, qt_app, width, height):
     add_history(dashboard)
     dashboard.refresh()
     dashboard.resize(width, height)
-    for index in range(9):
+    for index in range(10):
         dashboard.navigate(index)
         flush_ui(qt_app)
         page = dashboard.pages.currentWidget()
+        page = getattr(page, "area", page)                      # in Chat only the conversation scrolls
         content = page.widget()
         assert content.width() <= page.viewport().width(), f"Page {index} overflows at {width}px"
         for control in content.findChildren(QPushButton):
@@ -422,7 +423,7 @@ def test_badge_and_packaged_ico_have_contrast_and_multiple_sizes(qt_app, tmp_pat
 def test_styles_keep_positive_point_sizes_and_emit_no_font_warning(dashboard, qt_app, capfd):
     from PySide6.QtWidgets import QWidget
 
-    for index in range(9):
+    for index in range(10):
         dashboard.navigate(index)
         flush_ui(qt_app)
         dashboard.grab()

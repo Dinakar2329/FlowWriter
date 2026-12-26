@@ -17,11 +17,12 @@ An open-source, local-first desktop writing assistant. Hold a key and drag-selec
 ## Features
 
 - **Command window** on a global key: find any action by name, or type your own instruction.
+- **Chat** with your own model: ask a question, get help with a reply, or continue from a finished result. It sees the text you selected, marks gaps you still have to fill, and tells you when a chat gets too long for the model.
 - **Radial action wheel** on any selected text. Two faces of up to 8 actions each, with a custom prompt in the centre.
 - **Prompt action** on the front face that turns a rough idea into a structured prompt (Role, Task, Context, Requirements, Output format). The default wheel has six slices per face.
 - **Any model.** Works with any OpenAI-compatible `/chat/completions` endpoint: Ollama, LM Studio, vLLM or a hosted API. The model name is never hard-coded. Streaming and reasoning models are supported.
 - **Review before you apply.** Edit the result, then replace, copy or discard. Nothing changes until you approve.
-- **Private by default.** History is encrypted on your device, API keys live in the OS keychain, and there is no telemetry. A private mode stops new history from being saved.
+- **Private by default.** History is encrypted on your device, API keys live in the OS keychain, and there is no telemetry. A private mode stops new history and chats from being saved.
 - **Your own shortcuts.** Choose the hold-and-drag keys or a global key. On Windows, the app tells you if another app already uses the key.
 - **Dashboard** with history search, a scratchpad, an action editor, and insights that group your writing by app.
 
@@ -80,13 +81,14 @@ Closing the dashboard leaves FlowWriter in the system tray. Launch it again or c
 1. Select text in any app while holding **Ctrl** (**Cmd** on a Mac) to open the wheel. Pick an action, scroll to flip to the other face, or click the centre to type your own instruction.
 2. Or press **Ctrl + Alt + Space** to open the command window. Type to find an action or a page, or type an instruction to run on the selected text. **Enter** runs it and **Esc** closes the window.
 3. Review the result, edit it if you like, then choose **Replace** or **Copy**. Summaries open in the larger window, with requests first.
+4. To keep working on a result, press **Ctrl + J** to continue in **Chat**. You can also type a question in the command window and choose **Ask this in chat**. Check names, dates and promises before you send a draft: a small model can still state something nobody said.
 
 Change the keys on the **Shortcuts** page. On Windows, terminals, file managers and password-manager windows are skipped by default.
 
 ## Privacy and security
 
-- Saved text is encrypted with a key kept in your OS keychain. If the keychain is unavailable, history is paused rather than stored in plain text.
-- Text is sent only to the model endpoint you configure, and only when you run an action.
+- Saved text is encrypted with a key kept in your OS keychain. If the keychain is unavailable, history and chats are not saved, rather than stored in plain text.
+- Text is sent only to the model endpoint you configure, and only when you run an action or send a chat message.
 - Global key and mouse hooks read only which modifier keys are held, the configured shortcut and drag distance. Typed text is never read.
 - Encryption protects the file at rest. It does not replace full-disk encryption. Do not use the app on secrets or protected records.
 

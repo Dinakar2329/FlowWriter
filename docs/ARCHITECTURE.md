@@ -35,21 +35,24 @@ One native PySide6 desktop process, **not** a remote web application or microser
 - `radial.py` — circular two-faced selection menu (inspired by Filee's radial menu), reading its actions from the database.
 - `radial.py` — the action wheel. As it opens it reads the screen behind it once, keeps only a blurred copy for the glass, picks white or dark lettering with enough contrast, and drops the copy when it closes. Where the screen cannot be read (macOS, Wayland) it uses the theme colour. With more than eight tools on a side the slices show icons and the middle shows the name.
 - `command.py` — the command window, opened by the global key with or without selected text. It lists actions and pages, runs a typed instruction, and shows a result beside the original or a summary in sections. The controller talks to it and to the result card through the same calls (`show_loading`, `show_stream`, `show_result` and so on); `Controller.view` is whichever one holds the current request. A summary that does not follow our layout is shown as written.
+- `chat.py` — Qt-free: the chat styles, what is sent to the model and what is left out when it does not fit (`build`), and removal of Markdown marks. Do not add worked examples to the styles: in a long chat a small model copied a sentence from one into a real reply. The reminder after the newest message does that job.
+- `chat_session.py` — the open chat: sends, receives, stops and saves. It has its own request number and cancel event, so Chat and an action never stop each other. Only the interface thread touches the database.
+- `chat_ui.py` — the Chat page. It only shows what `ChatSession` holds; one widget per message, and only the last one changes while an answer is written.
 - `glass.py` — the screen blur used by the wheel, and the soft shadow shared by the floating windows.
 - `overlay.py` — the result card: review, edit, Copy, Replace, Try again, and an explicit replacement-failure state. For Rephrase and Fix Grammar it marks the changed words; the marks are drawn on top and never reach the text that is copied or replaced.
 - `selection.py` — Qt clipboard MIME backup and native target restoration/revalidation.
 - `provider.py` — OpenAI-compatible Chat Completions with live SSE streaming. It reports reasoning tokens (`reasoning` / `reasoning_content`) as a "thinking" signal and hides a leading `<think>` block. Limits: 420 s for the reply to begin (a large local model can take minutes to load), then 300 s in total and 120 s of silence, 1M reply characters, 8 MB per reply, 50k input characters. The request guard closes the connection on Cancel or deadline so a stalled read stops at once and the model server stops generating. A random per-request boundary wraps the selected text, and copies of it that a small model echoes are removed from the reply. Rephrase and Summarize send worked examples as earlier chat turns instead (`WORKED_EXAMPLES` in `domain.py`), so the text is alone in the last user turn without a boundary. They apply only to the exact built-in instruction. Errors never include server text.
 - `shortcuts.py` — Qt-free trigger settings: hold-and-drag modifier choices, global key validation and conversion for pynput, and load/save to preferences.
 - `labels.py` — the one table of status names and the one date format used by every screen.
-- `storage.py` — SQLite migrations, encrypted content fields, history/statuses and action/provider CRUD.
+- `storage.py` — SQLite migrations, encrypted content fields, history/statuses, chats and action/provider CRUD. The chat tables were added without raising the schema version, so an earlier FlowWriter can still open the file (its "Delete all history" does not know about chats).
 - `vault.py` — OS keychain and Fernet history encryption key, fail closed without secret persistence.
 - `controller.py` — UI coordination, nonblocking daemon model workers, cancel IDs and source integration.
 - `instance.py` — the data-directory lock and local launch handoff. A repeated launch creates an empty activation marker watched by the lock owner. The owner reopens the dashboard with its current page and form state, then removes the marker.
-- `dashboard.py` — Home, History, Scratchpad, Actions, Models, Privacy, Insights and Shortcuts pages. `personalization.py` holds the theme, font and icon choices.
+- `dashboard.py` — Home, Chat, History, Scratchpad, Actions, Models, Privacy, Insights and Shortcuts pages. `personalization.py` holds the theme, font and icon choices.
 - `theme.py` + `styles.py` — colours by role for the light and dark themes, bundled fonts, and the stylesheet built from them. Painted widgets ask `theme` for a colour each time they draw, so a change applies at once. `ElideLabel` is the only widget that shortens text to fit; `tests/ui_audit.py` fails the build when anything else is cut.
 - `dialogs.py` — confirmation and message dialogs. The app palette/scheme and native captions are coordinated with the widget stylesheet, including on dark desktops; confirmation return values and safe defaults retain QMessageBox semantics.
 - `dashboard_widgets.py` — shared presentation parts: page headings, setting rows, buttons, the Home hero card and recent rows, scroll fades; no storage or provider calls.
-- `lists.py` — the painted list used by History, Actions, Models and the command window. Headings are rows too, so look a row up by its key, never by its position.
+- `lists.py` — the painted list used by History, Chat, Actions, Models and the command window. Headings are rows too, so look a row up by its key, never by its position.
 - `history_ui.py` — the reading pane that opens beside the History list when a result is chosen.
 - `reading.py` — text that can be read, selected and copied as plain words: saved results and the summary. The summary is one document, so a selection can run across its lines; its rings and dividing lines are only painted.
 - `icons.py` — shared original SVG outline icons rendered by Qt's vector icon engine, including disabled and high-DPI rendering. No icon fonts, downloads or asset package are required.
@@ -64,7 +67,7 @@ One native PySide6 desktop process, **not** a remote web application or microser
 2. **Only a real user action transmits selected text.** Global selection capture only stores session state; the chosen radial action starts the model request.
 3. **Never persist sensitive text without encryption.** If keyring/env-key unavailable, SQLite history recording stops. Metadata rows aren't written without content.
 4. **No credentials in SQLite.** Keyring or in-memory session only. Do not send API keys over insecure remote HTTP.
-5. **No stale responses.** Request IDs and cancellation events discard results from superseded operations.
+5. **No stale responses.** Request IDs and cancellation events discard results from superseded operations, separately for actions and for Chat.
 6. **No model-specific logic.** Model is an opaque provider-supplied identifier. Only minimal Chat Completions fields are sent, plus a low `temperature` that is dropped for an endpoint that refuses it (HTTP 400 or 422).
 7. **History survives profile deletion.** Snapshots of provider/model/action names are stored with each transformation, not foreign-keyed to the current profiles.
 

@@ -16,7 +16,8 @@ Covered:
 - Selection replacement never pastes after target mismatch.
 - Real HTTP E2E against a localhost mock server (no paid API calls).
 - Offscreen dashboard navigation, transformation submission, clipboard actions, history search/filter/favorite/reuse, privacy summaries and empty states (only if PySide6 installed).
-- Layout bounds for all eight screens at 920×620, 1360×880 and 1920×1080; scalable vector icon rendering at 1×/2×; preview footer bounds, edited-output copying and replacement-failure controls.
+- Layout bounds for all ten screens at 920×620, 1360×880 and 1920×1080; scalable vector icon rendering at 1×/2×; preview footer bounds, edited-output copying and replacement-failure controls.
+- `tests/test_chat.py`: what is sent and left out in a long chat, saving and encryption, private mode during a chat, stop, try again, failure, quitting during an answer, a chat and Rephrase at the same time, and layout checks in both themes and three fonts.
 - Insights analytics tests cover all-history batching beyond 800 entries, refresh snapshot boundaries, failed/cancelled/unused result denominators, locked content, local dates and streaks. UI tests cover both Insights tabs, calendar colors and keyboard navigation, privacy/deletion refresh and error recovery.
 - A second process relaunches the hidden dashboard with its current page and Scratchpad draft. Tests cover the six-slice wheel on new and upgraded databases, keep-alive opt-in in Providers, repeated checks from the tray, endpoint errors and cancellation on profile changes or quit.
 
@@ -30,10 +31,11 @@ Covered:
 .\.venv\Scripts\python.exe scripts/preview_ui.py --output out/insights.png --page 6
 .\.venv\Scripts\python.exe scripts/preview_ui.py --output out/insights-writing.png --page 6 --insights-tab writing
 .\.venv\Scripts\python.exe scripts/preview_ui.py --output out/history.png --page 1
+.\.venv\Scripts\python.exe scripts/preview_ui.py --output out/chat.png --page 9
 .\.venv\Scripts\python.exe scripts/preview_ui.py --output out/delete-confirmation.png --dialog delete
 ```
 
-The script uses a disposable encrypted database, synthetic history and a fake keychain. It starts no OS hooks and makes no API calls. Page indices follow Home (0), History (1), Scratchpad (2), Actions (3), Models (4), Privacy (5), Insights (6), Shortcuts (7), Personalization (8). Add `--native` to render with the real Windows style instead of the offscreen one, and `--open-app N` (with `--page 6`) to open an app's details in Writing sources. `scripts/preview_overlays.py` renders the action wheel and result card. The Privacy page prints the storage path, so do not publish its screenshot. Insights previews add deterministic synthetic activity across 26 weeks; `--empty` skips all sample data. On other platforms, use the equivalent virtualenv Python executable. Do not use screenshot fixtures to claim native input-hook or third-party editor support.
+The script uses a disposable encrypted database, synthetic history and a fake keychain. It starts no OS hooks and makes no API calls. Page indices follow Home (0), History (1), Scratchpad (2), Actions (3), Models (4), Privacy (5), Insights (6), Shortcuts (7), Personalization (8), Chat (9). Add `--native` to render with the real Windows style instead of the offscreen one, and `--open-app N` (with `--page 6`) to open an app's details in Writing sources. `scripts/preview_overlays.py` renders the action wheel and result card. The Privacy page prints the storage path, so do not publish its screenshot. Insights previews add deterministic synthetic activity across 26 weeks; `--empty` skips all sample data. On other platforms, use the equivalent virtualenv Python executable. Do not use screenshot fixtures to claim native input-hook or third-party editor support.
 
 Earlier Insights validation on November 14, 2026: **45 tests passed** with PySide6 6.12.0 on Windows; Python compilation passed. Offscreen previews were inspected, including empty, compact and 150% scale layouts. The current packaging/reliability coverage is listed below.
 

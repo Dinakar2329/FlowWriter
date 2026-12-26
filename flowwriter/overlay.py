@@ -65,6 +65,7 @@ class PreviewPopupCard(QWidget):
     custom_submitted = Signal(str)
     retry_requested = Signal()
     full_view_requested = Signal()
+    continue_requested = Signal(str)  # take this result into a chat
     cancelled = Signal()  # user dismissed the card (x / Cancel / Esc)
 
     CARD_WIDTH = 480
@@ -92,6 +93,7 @@ class PreviewPopupCard(QWidget):
 
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._on_cancel)
         QShortcut(QKeySequence("Ctrl+Return"), self, activated=self._on_primary)
+        QShortcut(QKeySequence("Ctrl+J"), self, activated=self._continue)
 
     # -- UI construction ---------------------------------------------------------
     def _icon_button(self, name: str, label: str, action) -> QPushButton:
@@ -173,7 +175,9 @@ class PreviewPopupCard(QWidget):
         footer.setSpacing(8)
         self.again_btn = self._icon_button("refresh", "Try again", self.retry_requested.emit)
         self.full_btn = self._icon_button("expand", "Full view", self.full_view_requested.emit)
+        self.chat_btn = self._icon_button("chat", "Continue in chat (Ctrl+J)", self._continue)
         footer.addWidget(self.full_btn)
+        footer.addWidget(self.chat_btn)
         footer.addWidget(self.again_btn)
         footer.addStretch()
         self.cancel_btn = self._button("Cancel", self._on_cancel)
@@ -203,7 +207,7 @@ class PreviewPopupCard(QWidget):
         for part, shown in (
             (self.progress, progress), (self.prompt_input, prompt), (self.preview_box, preview),
             (self.error_label, error), (self.cancel_btn, cancel), (self.copy_btn, copy),
-            (self.again_btn, copy), (self.full_btn, copy), (self.primary_btn, primary),
+            (self.again_btn, copy), (self.full_btn, copy), (self.chat_btn, copy), (self.primary_btn, primary),
         ):
             part.setVisible(shown)
 
@@ -361,6 +365,10 @@ class PreviewPopupCard(QWidget):
         self.move(clamp_into(bounds, x, y, w, h, margin=8 - m))
 
     # -- actions ---------------------------------------------------------------------
+    def _continue(self) -> None:
+        if self.chat_btn.isVisible():
+            self.continue_requested.emit(self.result_text())
+
     def _on_copy(self) -> None:
         if self._state == "result":
             self.copied.emit(self.preview_box.toPlainText())

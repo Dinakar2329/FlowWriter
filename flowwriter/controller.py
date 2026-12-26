@@ -1,17 +1,15 @@
 """Coordinates the wheel, command window, result card, model workers, dashboard and history."""
 from __future__ import annotations
-import os
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
 
 from PySide6.QtCore import QObject, Signal, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from PySide6.QtGui import QAction
 from . import shortcuts
-from .domain import SelectionContext, Provider, DEFAULT_EXCLUDED_TITLES, SUMMARIZE_PROMPT, normalized_base_url
+from .domain import SelectionContext, Provider, DEFAULT_EXCLUDED_TITLES, SUMMARIZE_PROMPT
 from .provider import ChatClient, ProviderError, RequestCancelled, MAX_INPUT_CHARS
 from .selection import ClipboardError, SelectionBridge
 from .radial import RadialMenuWindow
@@ -19,6 +17,8 @@ from .overlay import PreviewPopupCard
 from .command import CommandWindow, tidy_summary
 from .dashboard import MainWindow
 from .icons import app_icon
+from .vault import api_key_for
+from .chat import Message
 
 _AUTO = object()
 KEEP_ALIVE_INTERVAL_MS = 120_000
@@ -35,54 +35,6 @@ class WorkerEvents(QObject):
     keep_alive_finished = Signal(str, str)
 
 
-def api_key_for(profile: Provider, vault, environ=os.environ) -> str:
-    """The key saved for this provider, or the environment fallback where that is safe.
-
-    FLOWWRITER_API_KEY is meant for one endpoint. It is sent only to a local server,
-    or to the exact URL named in FLOWWRITER_API_KEY_URL, never to any other
-    provider the user happens to add.
-    """
-    saved = vault.get("provider-" + profile.id)
-    if saved:
-        return saved
-    fallback = environ.get("FLOWWRITER_API_KEY", "")
-    if not fallback:
-        return ""
-    try:
-        base = normalized_base_url(profile.base_url)
-        pinned = environ.get("FLOWWRITER_API_KEY_URL", "").strip()
-        if pinned:
-            return fallback if normalized_base_url(pinned) == base else ""
-        host = (urlsplit(base).hostname or "").lower()
-        return fallback if host in ("localhost", "127.0.0.1", "::1") else ""
-    except ValueError:
-        return ""
-
-
-class PynputHotkey:
-    """Global key through pynput, for macOS and Linux. start() returns '' or an error message."""
-
-    def __init__(self, text: str, callback):
-        self.text, self.callback, self._listener = text, callback, None
-
-    def start(self) -> str:
-        try:
-            from pynput import keyboard
-            self._listener = keyboard.GlobalHotKeys({shortcuts.hotkey_to_pynput(self.text): self.callback})
-            self._listener.start()
-            return ""
-        except Exception as exc:
-            self._listener = None
-            return f"The shortcut {self.text} could not be registered ({type(exc).__name__})."
-
-    def stop(self) -> None:
-        if self._listener is not None:
-            try:
-                self._listener.stop()
-            except Exception:
-                pass
-
-
 class Controller(QObject):
     show_wheel = Signal()
     show_command = Signal()
@@ -92,7 +44,7 @@ class Controller(QObject):
         super().__init__()
         self.app, self.store, self.vault = app, store, vault
         self.client = client or ChatClient()
-        self.dashboard = MainWindow(store, vault)
+        self.dashboard = MainWindow(store, vault, self.client)
         self.radial = RadialMenuWindow()
         self.radial.set_actions(store.actions())
         self.card = PreviewPopupCard()
@@ -153,11 +105,13 @@ class Controller(QObject):
         self.card.full_view_requested.connect(self._open_full_view)
         self.command.action_chosen.connect(lambda label, prompt: self._run_from_selection(label, prompt, self.command))
         self.command.page_requested.connect(self.open_dashboard)
+        self.command.chat_requested.connect(self._chat_about_selection)
         for view in (self.card, self.command):
             view.approved.connect(self._attempt_replace)
             view.copied.connect(self._copy_result)
             view.cancelled.connect(self._reject)
             view.retry_requested.connect(self._retry)
+            view.continue_requested.connect(self._continue_in_chat)
         self.dashboard.scratchpad_requested.connect(self._run_from_scratchpad)
         self.dashboard.action_changed.connect(lambda: self.radial.set_actions(self.store.actions()))
         self.dashboard.scratch_copied.connect(self._scratch_copied)
@@ -185,6 +139,9 @@ class Controller(QObject):
         show = QAction("Open FlowWriter Studio", menu)
         show.triggered.connect(lambda: self.open_dashboard())
         menu.addAction(show)
+        chat = QAction("New chat", menu)
+        chat.triggered.connect(lambda: self._open_chat())
+        menu.addAction(chat)
         new = QAction("Open Scratchpad", menu)
         new.triggered.connect(lambda: self.open_dashboard(2))
         menu.addAction(new)
@@ -352,6 +309,27 @@ class Controller(QObject):
         self.view = self.command
         self.command.set_context(self.context, self.store.actions(), self.store.active_profile().model)
         self.command.show_finished((self.pending_action or ("Custom", ""))[0], text, self.pending_text)
+
+    def _open_chat(self, messages=None, text="", style=None):
+        if not self._closed:
+            self.dashboard.open_chat(messages, text, style)
+            self.open_dashboard()
+
+    def _selected(self) -> list[Message]:
+        return [Message("source", self.context.text, self.context.app_name or "")] if self.context else []
+
+    def _chat_about_selection(self, text: str):
+        """From the command window: a new chat about the selected text, with the typed question if there is one."""
+        self._open_chat(self._selected(), text)
+
+    def _continue_in_chat(self, result: str):
+        """Take a finished result into a chat, so it can be changed by asking."""
+        label, instruction = self.pending_action or ("Custom", "")
+        asked = " ".join(instruction.split()) if label == "Custom" else f"{label} this."
+        messages = [*self._selected(), Message("user", asked), Message("assistant", result)]
+        self.cancel_current()
+        self.view.hide()
+        self._open_chat(messages)
 
     def _open_custom(self):
         if self.context:
@@ -645,6 +623,7 @@ class Controller(QObject):
         for event in self._keep_alive_jobs.values():
             event.set()
         self.cancel_current()
+        self.dashboard.chat.session.stop()      # keeps what has been written so far
         for hook in (self._listen_keys, self._listen_mouse, self._hotkeys):
             if hook:
                 try:

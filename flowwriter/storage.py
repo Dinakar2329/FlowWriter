@@ -7,6 +7,7 @@ import sqlite3
 import threading
 from typing import Any
 from cryptography.fernet import Fernet, InvalidToken
+from .chat import Chat, Message
 from .domain import Action, Provider, PROMPT_ACTION, RECOMMENDED_PROMPTS, make_id
 from .insights import InsightRecord
 
@@ -141,6 +142,19 @@ class Store:
                     if removed:
                         self.conn.execute("UPDATE actions SET position=? WHERE id='built-in-prompt'", (PROMPT_SLOT,))
                 self.conn.execute("PRAGMA user_version=3")
+        # New tables only, so the version stays at 3 and an earlier FlowWriter can still open this file.
+        self.conn.executescript("""
+            CREATE TABLE IF NOT EXISTS chats (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, updated_at TEXT NOT NULL,
+              style TEXT NOT NULL DEFAULT 'general', title_enc BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS chat_messages (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+              role TEXT NOT NULL, app_enc BLOB, text_enc BLOB NOT NULL, stopped INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_chat_messages_chat ON chat_messages(chat_id, id);
+        """)
         with self.conn:
             # Better wording for built-in actions. An instruction the user edited never matches.
             earlier = [(f"built-in-{index}", prompt) for index, (_, prompt) in enumerate(LEGACY_PRESETS)]
@@ -226,15 +240,17 @@ class Store:
         with self._lock, self.conn:
             self.conn.execute("DELETE FROM actions WHERE id=?", (action_id,))
 
+    def may_save(self) -> bool:
+        """Whether new writing may be kept. Never without the encryption key."""
+        return (self.cipher is not None and self.get_pref("save_history", "true") == "true"
+                and self.get_pref("private_mode") != "true")
+
     def log_action(
         self, action: str, *, source_app: str = "", provider_name: str = "", model: str = "",
         instruction: str = "", input_text: str = "", output_text: str = "",
         status: str = "generated", latency_ms: int = 0, error_type: str = ""
     ) -> int | None:
-        if self.get_pref("save_history", "true") != "true" or self.get_pref("private_mode") == "true":
-            return None
-        # Never store raw inputs if the encryption key isn't available.
-        if self.cipher is None:
+        if not self.may_save():
             return None
         with self._lock, self.conn:
             cursor = self.conn.execute(
@@ -426,10 +442,66 @@ class Store:
     def clear_history(self) -> None:
         with self._lock, self.conn:
             self.conn.execute("DELETE FROM history")
+            self.conn.execute("DELETE FROM chats")          # their messages go with them
         # Best effort to compact; secure deletion on SSD cannot be guaranteed.
         with self._lock:
             self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             self.conn.execute("VACUUM")
+
+    # -- chats -------------------------------------------------------------------------
+    def save_chat(self, chat: Chat) -> None:
+        """Write the chat and those of its messages that have no row yet. The caller asks `may_save` first."""
+        with self._lock, self.conn:
+            chat.updated_at = self.now()
+            values = (chat.updated_at, chat.style, self._encrypt(chat.title))
+            if chat.id is None:
+                chat.id = int(self.conn.execute(
+                    "INSERT INTO chats(updated_at,style,title_enc) VALUES (?,?,?)", values).lastrowid)
+            else:
+                self.conn.execute("UPDATE chats SET updated_at=?, style=?, title_enc=? WHERE id=?", (*values, chat.id))
+            for message in chat.messages:
+                if message.id is None:
+                    message.id = int(self.conn.execute(
+                        "INSERT INTO chat_messages(chat_id,role,app_enc,text_enc,stopped) VALUES (?,?,?,?,?)",
+                        (chat.id, message.role, self._encrypt(message.app[:150]), self._encrypt(message.text),
+                         message.ended)).lastrowid)
+
+    def chats(self) -> list[Chat]:
+        """Every saved chat without its messages, newest first."""
+        with self._lock:
+            rows = self.conn.execute("SELECT * FROM chats ORDER BY updated_at DESC, id DESC").fetchall()
+        return [Chat(self._decrypt(r["title_enc"]), r["style"], [], r["id"], r["updated_at"]) for r in rows]
+
+    def open_chat(self, chat_id: int) -> Chat | None:
+        """The chat with its messages, or None when it is gone or any part of it cannot be read.
+
+        A notice about an unreadable message must never end up in what is sent to the model.
+        """
+        with self._lock:
+            chat = self.conn.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone()
+            rows = self.conn.execute("SELECT * FROM chat_messages WHERE chat_id=? ORDER BY id", (chat_id,)).fetchall()
+        if chat is None or self.cipher is None:
+            return None
+        try:
+            def read(data):
+                return self.cipher.decrypt(data).decode("utf-8")
+            return Chat(read(chat["title_enc"]), chat["style"],
+                        [Message(r["role"], read(r["text_enc"]), read(r["app_enc"]), r["stopped"], r["id"])
+                         for r in rows], chat["id"], chat["updated_at"])
+        except (InvalidToken, UnicodeError):
+            return None
+
+    def delete_message(self, message_id: int) -> None:
+        with self._lock, self.conn:
+            self.conn.execute("DELETE FROM chat_messages WHERE id=?", (message_id,))
+
+    def delete_chat(self, chat_id: int) -> None:
+        with self._lock, self.conn:
+            self.conn.execute("DELETE FROM chats WHERE id=?", (chat_id,))
+
+    def chat_count(self) -> int:
+        with self._lock:
+            return int(self.conn.execute("SELECT COUNT(*) FROM chats").fetchone()[0])
 
     def stats(self) -> dict:
         with self._lock:

@@ -22,6 +22,10 @@ from .icons import icon, app_icon, action_tile
 from .dashboard_widgets import (BottomFade, ElideLabel, HeroCard, IconView, PaneSplitter, RecentEntry, SelectField,
                                 SoftScrollArea, button, divider, icon_button, keycaps, label, option_row, options_card, page_heading, surface)
 from .insights_ui import InsightsPanel
+from .chat_session import ChatSession
+from .chat_ui import ChatPage
+from .provider import ChatClient
+from .vault import api_key_for
 from .dialogs import MessageBox
 from .personalization import PersonalizationPanel
 
@@ -95,7 +99,7 @@ class MainWindow(QMainWindow):
     shortcuts_changed = Signal()
     HISTORY_PAGE_SIZE = 20
 
-    def __init__(self, store, vault):
+    def __init__(self, store, vault, client=None):
         super().__init__()
         self.store, self.vault = store, vault
         self._provider_dirty = False
@@ -123,7 +127,7 @@ class MainWindow(QMainWindow):
         wrapper.setContentsMargins(0, 0, 0, 0)
         wrapper.setSpacing(0)
         self.page_names = ["Home", "History", "Scratchpad", "Actions", "Models", "Privacy", "Insights", "Shortcuts",
-                           "Personalization"]
+                           "Personalization", "Chat"]
         self._build_sidebar(wrapper)
         workspace = QFrame()
         workspace.setObjectName("workspace")
@@ -146,6 +150,8 @@ class MainWindow(QMainWindow):
         for page in (self.home, self.history, self.scratchpad, self.actionpage, self.providerspage,
                      self.privacypage, self.insights, self.shortcutspage, self.personalpage):
             self.pages.addWidget(page)
+        self.chat = ChatPage(store, ChatSession(store, client or ChatClient(), lambda profile: api_key_for(profile, vault)))
+        self.pages.addWidget(self.chat)
         self._make_home()
         self._make_history()
         self._make_scratchpad()
@@ -190,7 +196,7 @@ class MainWindow(QMainWindow):
         brand.addWidget(label("FlowWriter", "logo"), 1)
         layout.addLayout(brand)
         layout.addSpacing(12)
-        self.nav_icons = {0: "home", 2: "edit", 1: "history", 6: "insights",
+        self.nav_icons = {0: "home", 9: "chat", 2: "edit", 1: "history", 6: "insights",
                           8: "palette", 3: "actions", 4: "providers", 7: "keyboard", 5: "shield"}
         self.nav_buttons = [None] * len(self.page_names)
         for index, icon_name in self.nav_icons.items():
@@ -216,7 +222,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.shortcut_hint)
         self.private_button = QCheckBox("Private mode")
         self.private_button.setCursor(Qt.PointingHandCursor)
-        self.private_button.setToolTip("While this is on, new results are not saved to History.")
+        self.private_button.setToolTip("While this is on, new results and chats are not saved.")
         self.private_button.clicked.connect(self.toggle_private)
         private_row = QHBoxLayout()
         private_row.setContentsMargins(10, 4, 6, 0)
@@ -236,6 +242,8 @@ class MainWindow(QMainWindow):
             btn.setIcon(icon(self.nav_icons[i], "ink" if i == index else "mut", "fill" if i == index else "regular"))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        if index == 9:
+            self.chat.input.setFocus()
         if index in (0, 1):
             self.refresh()
         if index == 3:
@@ -248,6 +256,11 @@ class MainWindow(QMainWindow):
             self.insights_panel.refresh()
         if index == 7:
             self.load_shortcuts()
+
+    def open_chat(self, messages=None, text="", style=None):
+        """Show the Chat page with a new chat, about some text or starting with a question if they are given."""
+        self.navigate(9)
+        self.chat.start(messages, text, style)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -288,7 +301,17 @@ class MainWindow(QMainWindow):
         self.start_writing.setIconSize(QSize(18, 18))
         self.start_writing.setObjectName("heroButton")
         self.start_writing.clicked.connect(lambda: self.navigate(2))
-        text.addWidget(self.start_writing, 0, Qt.AlignLeft)
+        self.new_chat = button("New chat")
+        self.new_chat.setIcon(icon("chat", "#FFFFFF"))
+        self.new_chat.setIconSize(QSize(18, 18))
+        self.new_chat.setObjectName("heroGhost")
+        self.new_chat.clicked.connect(lambda: self.open_chat())
+        starts = QHBoxLayout()
+        starts.setSpacing(8)
+        starts.addWidget(self.start_writing)
+        starts.addWidget(self.new_chat)
+        starts.addStretch()
+        text.addLayout(starts)
         left.addWidget(hero)
 
         recent_heading = QHBoxLayout()
@@ -669,8 +692,8 @@ class MainWindow(QMainWindow):
         self.private_toggle.toggled.connect(lambda enabled: self._privacy_set("private_mode", enabled))
         self.privacy_encryption = label("", "muted", True)
         page.addWidget(options_card(
-            option_row("Save history", self.privacy_encryption, self.history_enabled),
-            option_row("Private mode", "Never save new writing", self.private_toggle)))
+            option_row("Save history and chats", self.privacy_encryption, self.history_enabled),
+            option_row("Private mode", "Never save new writing or chats", self.private_toggle)))
         ignore = QVBoxLayout()
         ignore.setSpacing(6)
         ignore.addWidget(label("Ignore windows with these words in the title", "h2"))
@@ -688,8 +711,8 @@ class MainWindow(QMainWindow):
         page.addLayout(ignore)
         saved = QVBoxLayout()
         saved.setSpacing(8)
-        saved.addWidget(label("Saved history", "h2"))
-        self.clear_button = button("Delete all history")
+        saved.addWidget(label("Saved writing", "h2"))
+        self.clear_button = button("Delete all")
         self.clear_button.setObjectName("danger")
         self.clear_button.clicked.connect(self.clear_history)
         self.privacy_count = label("", "h3")
@@ -821,9 +844,10 @@ class MainWindow(QMainWindow):
             if self.store.cipher else
             "Paused: your system's keychain is not available, so text cannot be encrypted"
         )
-        count = self.store.history_count()
-        self.privacy_count.setText(f"{count:,} saved item{'' if count == 1 else 's'}")
-        self.clear_button.setEnabled(count > 0)
+        count, chats = self.store.history_count(), len(self.chat.session.listed())
+        self.privacy_count.setText(f"{count:,} result{'' if count == 1 else 's'} in History and "
+                                   f"{chats:,} chat{'' if chats == 1 else 's'}")
+        self.clear_button.setEnabled(count + chats > 0)
         self._show_private_state(self.private_toggle.isChecked())
         if hasattr(self, "home_privacy_status"):
             private = self.private_toggle.isChecked()
@@ -859,10 +883,11 @@ class MainWindow(QMainWindow):
         self.load_privacy()
 
     def clear_history(self):
-        answer = MessageBox.question(self, "Delete all history", "Permanently remove all saved transformation history?", MessageBox.Yes | MessageBox.No, MessageBox.No)
+        answer = MessageBox.question(self, "Delete all saved writing", "Permanently delete everything in History and all your chats?", MessageBox.Yes | MessageBox.No, MessageBox.No)
         if answer != MessageBox.Yes:
             return
         self.store.clear_history()
+        self.chat.session.forget_all()
         self.refresh()
 
     def reload_scratch_actions(self):

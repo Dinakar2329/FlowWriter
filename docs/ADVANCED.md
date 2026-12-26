@@ -19,6 +19,14 @@ When the model finishes, you may revise the text before choosing:
 
 Scratchpad lets you type/paste any text without using global selection, choose an action, customize an instruction and transform it. History lists saved results, 20 on a page. Click one (or press Enter) to open a pane with the full result, the original and how it was made. Drag its edge to resize it; the close button or Esc closes it. The status filter runs in SQL. Text search covers **every saved entry**; because content is encrypted it cannot use a database index, so it decrypts in small batches on a background thread, shows progress, and keeps nothing readable afterwards. The underlying SQLite database retains all entries unless deleted.
 
+## Chat
+
+Chat has three styles: **General**, **Email help** and **Explain simply**. Enter sends, Shift+Enter starts a new line and Esc stops the answer; what was already written is kept.
+
+A model can hold only a limited amount of text (its *context length*). Ollama gives a model 4,096 tokens unless you change it, about 11,000 characters including the answer. When a chat is longer, Ollama cuts it **without saying so**, starting with the rules and the first messages, and the model then invents what it can no longer see. FlowWriter avoids this: it asks Ollama for the loaded context length and always sends the rules, the selected text and your newest message. It leaves out the oldest questions and answers first and tells you when it does. An answer that uses up the remaining room is marked as not complete. For longer chats, raise the limit on the server, for example with `OLLAMA_CONTEXT_LENGTH=8192`; it needs more graphics memory. FlowWriter picks up the new value by itself.
+
+Chats are encrypted and saved like History, and **Delete all** on the Privacy page removes both. With private mode on, or history saving off, a chat stays in memory until you quit. Once one message of a chat may not be saved, nothing later in that chat is saved either, because an answer could repeat it.
+
 SQLite content columns (`input`, `output`, `instruction`) are encrypted, while metadata such as timestamps, action names, model IDs and status remain readable; source window titles are encrypted. Encryption protects the database file at rest but **does not replace full-disk encryption**, nor does it prevent the operating system or other apps with access to your live session from reading clipboard text. Never commit the data directory or environment keys to source control.
 
 If the OS keychain is not available, FlowWriter does **not** store sensitive text in plaintext. Enable an OS Secret Service (on Linux), or supply a stable `FLOWWRITER_HISTORY_KEY` environment variable, generated with:

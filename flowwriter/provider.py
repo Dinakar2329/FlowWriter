@@ -17,6 +17,9 @@ import threading
 import time
 from typing import Callable, Iterator
 import httpx
+import ipaddress
+from urllib.parse import urlsplit
+from .chat import LARGE_WINDOW, SMALL_WINDOW
 from .domain import Provider, SYSTEM_RULE, WORKED_EXAMPLES, normalized_base_url, permits_key_transport
 
 MAX_INPUT_CHARS = 50_000        # selected text sent to the model
@@ -28,6 +31,7 @@ TOTAL_SECONDS = 300             # whole reply once it has begun, however slowly 
 IDLE_SECONDS = 120              # silence between two pieces of the reply
 TEMPERATURE = 0.1               # low, so small models stay close to the text and do not echo the boundary
 VARIED_TEMPERATURE = 0.4        # for "Try again"; at 0.7 the test model changed who a sentence was about
+CHAT_TEMPERATURE = 0.2          # always sent: a server default can be 0, and then "Try again" says the same
 
 
 @lru_cache(maxsize=1)
@@ -261,7 +265,7 @@ class ChatClient:
             parts.append(chunk)
         return b"".join(parts)
 
-    def _read_stream(self, chunks, source, on_delta, on_thinking) -> str:
+    def _read_stream(self, chunks, source, on_delta, on_thinking, on_cut=None) -> str:
         """Read an event stream, showing text (and a thinking signal) as it arrives."""
         gate, clean, text = _ThinkFilter(), _BoundaryFilter(source), ""
         for line in self._lines(chunks):
@@ -280,6 +284,8 @@ class ChatClient:
                 raise ProviderError("The model server reported an error while generating.", "model_error")
             try:
                 delta = event["choices"][0].get("delta") or {}
+                if on_cut and event["choices"][0].get("finish_reason") == "length":
+                    on_cut()
             except (KeyError, IndexError, TypeError, AttributeError):
                 continue
             # Reasoning models (for example on Ollama) send their first tokens here,
@@ -316,25 +322,69 @@ class ChatClient:
         payload = self._body(instruction, selected_text, profile.model, profile.stream)
         if vary:
             payload["temperature"] = VARIED_TEMPERATURE
+        return self._send(profile, key, payload, selected_text, on_delta, cancel, on_thinking)
+
+    def chat(
+        self, profile: Provider, key: str, messages: list[dict],
+        on_delta: Callable[[str], None] | None = None,
+        cancel: threading.Event | None = None,
+        on_thinking: Callable[[], None] | None = None,
+        vary: bool = False,
+        on_cut: Callable[[], None] | None = None,
+    ) -> str:
+        """Answer a conversation. `messages` comes from `chat.build`, which makes it fit the model.
+
+        `on_cut` is called when the server says the model ran out of room before the answer was complete.
+        """
+        if not profile.model.strip():
+            raise ProviderError("Configure a model identifier in Settings.", "no_model")
+        payload = {"model": profile.model, "messages": messages, "stream": bool(profile.stream),
+                   "temperature": VARIED_TEMPERATURE if vary else CHAT_TEMPERATURE}
+        return self._send(profile, key, payload, "", on_delta, cancel, on_thinking, on_cut)
+
+    def context_window(self, profile: Provider, key: str) -> int:
+        """How many tokens the model can hold. Ollama says so for a loaded model; for your own server, assume its small default."""
+        if key and not self._own_server(profile.base_url):
+            return LARGE_WINDOW
+        address = profile.base_url.rstrip("/").removesuffix("/v1") + "/api/ps"
+        try:
+            with httpx.Client(timeout=2, transport=self.transport, follow_redirects=False) as client:
+                for model in client.get(address).json()["models"]:
+                    if profile.model in (model["name"], model["name"].removesuffix(":latest")):
+                        return max(1024, int(model["context_length"]))
+        except Exception:
+            pass                        # not Ollama, an older version, or not reachable: the request itself will tell
+        return SMALL_WINDOW
+
+    @staticmethod
+    def _own_server(address: str) -> bool:
+        """Whether the address is on this computer or a private network, where the model's memory is often small."""
+        host = (urlsplit(address).hostname or "").lower()
+        try:
+            return ipaddress.ip_address(host).is_private
+        except ValueError:
+            return "." not in host or host.endswith((".local", ".lan", ".internal"))
+
+    def _send(self, profile, key, payload, source, on_delta, cancel, on_thinking, on_cut=None) -> str:
         route = (profile.base_url, profile.model)
         if route in self._no_temperature:
             del payload["temperature"]
         try:
-            return self._complete(profile, key, payload, selected_text, on_delta, cancel, on_thinking)
+            return self._complete(profile, key, payload, source, on_delta, cancel, on_thinking, on_cut)
         except ProviderError as exc:
             # Some models refuse a temperature. Nothing has been shown yet, so ask once without it.
             if exc.status not in (400, 422) or "temperature" not in payload:
                 raise
         del payload["temperature"]
-        result = self._complete(profile, key, payload, selected_text, on_delta, cancel, on_thinking)
+        result = self._complete(profile, key, payload, source, on_delta, cancel, on_thinking, on_cut)
         self._no_temperature.add(route)
         return result
 
-    def _complete(self, profile, key, payload, source, on_delta, cancel, on_thinking) -> str:
+    def _complete(self, profile, key, payload, source, on_delta, cancel, on_thinking, on_cut=None) -> str:
         with self._request(profile, key, payload, cancel) as (response, chunks):
             content_type = response.headers.get("content-type", "")
             if profile.stream and "text/event-stream" in content_type:
-                return self._read_stream(chunks, source, on_delta, on_thinking)
+                return self._read_stream(chunks, source, on_delta, on_thinking, on_cut)
             gate, clean = _ThinkFilter(), _BoundaryFilter(source)
             data = json.loads(self._body_bytes(chunks))
             visible = gate.feed(self._content(data)) + gate.flush()
@@ -343,6 +393,8 @@ class ChatClient:
                 raise ProviderError("The model returned an empty or unsupported response.", "empty_response")
             if len(result) > MAX_OUTPUT_CHARS:
                 raise self._too_long()
+            if on_cut and data["choices"][0].get("finish_reason") == "length":
+                on_cut()
             if on_delta:
                 on_delta(result)
             return result

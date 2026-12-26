@@ -5,10 +5,61 @@ and persisted credentials, but a session key can still be used until exit.
 """
 from __future__ import annotations
 import os
+from urllib.parse import urlsplit
 from cryptography.fernet import Fernet, InvalidToken
+from .domain import Provider, normalized_base_url
 
 SERVICE = "FlowWriterStudio"
 HISTORY_SECRET = "history-master-key-v1"
+
+
+def api_key_for(profile: Provider, vault, environ=os.environ) -> str:
+    """The key saved for this provider, or the environment fallback where that is safe.
+
+    FLOWWRITER_API_KEY is meant for one endpoint. It is sent only to a local server,
+    or to the exact URL named in FLOWWRITER_API_KEY_URL, never to any other
+    provider the user happens to add.
+    """
+    saved = vault.get("provider-" + profile.id)
+    if saved:
+        return saved
+    fallback = environ.get("FLOWWRITER_API_KEY", "")
+    if not fallback:
+        return ""
+    try:
+        base = normalized_base_url(profile.base_url)
+        pinned = environ.get("FLOWWRITER_API_KEY_URL", "").strip()
+        if pinned:
+            return fallback if normalized_base_url(pinned) == base else ""
+        host = (urlsplit(base).hostname or "").lower()
+        return fallback if host in ("localhost", "127.0.0.1", "::1") else ""
+    except ValueError:
+        return ""
+
+
+class PynputHotkey:
+    """Global key through pynput, for macOS and Linux. start() returns '' or an error message."""
+
+    def __init__(self, text: str, callback):
+        self.text, self.callback, self._listener = text, callback, None
+
+    def start(self) -> str:
+        try:
+            from pynput import keyboard
+            self._listener = keyboard.GlobalHotKeys({shortcuts.hotkey_to_pynput(self.text): self.callback})
+            self._listener.start()
+            return ""
+        except Exception as exc:
+            self._listener = None
+            return f"The shortcut {self.text} could not be registered ({type(exc).__name__})."
+
+    def stop(self) -> None:
+        if self._listener is not None:
+            try:
+                self._listener.stop()
+            except Exception:
+                pass
+
 
 class SecretVault:
     def __init__(self, backend=None) -> None:
@@ -71,6 +122,8 @@ class SecretVault:
                     try:
                         with sqlite3.connect(str(path)) as con:
                             count = con.execute("SELECT COUNT(*) FROM history WHERE input_enc IS NOT NULL").fetchone()[0]
+                            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chats'").fetchone():
+                                count += con.execute("SELECT COUNT(*) FROM chats").fetchone()[0]
                         if count:
                             # Refuse to rotate a missing key; the old history remains intact.
                             return None

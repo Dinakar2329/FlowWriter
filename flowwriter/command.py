@@ -31,6 +31,7 @@ ABOUT = {
 }
 # name, what it is for, tile, page number, shown before anything is typed
 PLACES = (
+    ("Chat", "Ask, draft and explain", ("chat", "blue"), 9, True),
     ("Scratchpad", "Paste or type text to work on", ("edit", "pink"), 2, True),
     ("History", "Find saved writing", ("history", "slate"), 1, True),
     ("Dashboard", "Overview, insights and settings", ("home", "grey"), 0, True),
@@ -129,6 +130,8 @@ class KeyButton(QPushButton):
 class CommandWindow(QWidget):
     action_chosen = Signal(str, str)    # label, prompt
     page_requested = Signal(int)
+    chat_requested = Signal(str)        # a new chat about the selected text, with this question if any
+    continue_requested = Signal(str)    # take this result into a chat
     approved = Signal(str)
     copied = Signal(str)
     retry_requested = Signal()
@@ -159,7 +162,7 @@ class CommandWindow(QWidget):
         self._fade.setDuration(110)
         self._build()
         theme.changed.connect(self.update)
-        for keys, action in (("Esc", self.dismiss), ("Ctrl+Return", self._replace), ("Alt+Left", self.back)):
+        for keys, action in (("Esc", self.dismiss), ("Ctrl+Return", self._replace), ("Alt+Left", self.back), ("Ctrl+J", self._continue)):
             QShortcut(QKeySequence(keys), self, activated=action)
         for number in range(1, 6):
             QShortcut(QKeySequence(f"Ctrl+{number}"), self, activated=lambda n=number: self._run_numbered(n))
@@ -305,6 +308,10 @@ class CommandWindow(QWidget):
         row.addSpacing(5)
         self.status_label = ElideLabel("", "muted")
         row.addWidget(self.status_label, 1)
+        self.chat_btn = KeyButton("Chat")
+        self.chat_btn.setToolTip("Continue in chat (Ctrl+J)")
+        self.chat_btn.setAccessibleName("Continue in chat")
+        self.chat_btn.clicked.connect(self._continue)
         self.again_btn = KeyButton("Try again")
         self.again_btn.clicked.connect(self.retry_requested)
         self.copy_btn = KeyButton("Copy")
@@ -315,7 +322,7 @@ class CommandWindow(QWidget):
         self.run_btn.clicked.connect(self._run_current)
         self.cancel_btn = KeyButton("Close", "Esc")
         self.cancel_btn.clicked.connect(self.dismiss)
-        for control in (self.again_btn, self.copy_btn, self.primary_btn, self.run_btn, self.cancel_btn):
+        for control in (self.chat_btn, self.again_btn, self.copy_btn, self.primary_btn, self.run_btn, self.cancel_btn):
             row.addWidget(control)
         return bar
 
@@ -361,15 +368,15 @@ class CommandWindow(QWidget):
                                    lambda a=action: self.action_chosen.emit(a.name, a.prompt)))
             if typed:
                 own = [Row(typed, "Run this as an instruction", action_tile("Custom"), "", lambda: self.action_chosen.emit("Custom", typed))]
-        places = [Row(name, about, tile(*picture), "", lambda p=page: self._go(p)) for name, about, picture, page, first in PLACES if find or first]
+        if typed:
+            own.append(Row(typed, "Ask this in chat", tile("chat", "blue"), "", lambda: self._chat(typed)))
+        places = [Row(name, about, tile(*picture), "", (lambda: self._chat("")) if page == 9 else lambda p=page: self._go(p)) for name, about, picture, page, first in PLACES if find or first]
         if find:
             actions, places = [r for r in actions if matches(r)], [r for r in places if matches(r)]
         self._rows = []
-        for heading, rows in (("Actions", actions), ("Go to", places), ("Your instruction", own)):
+        for heading, rows in (("Actions", actions), ("Go to", places), ("Your words", own)):
             if rows:
                 self._rows += [Row(heading, heading=True), *rows]
-        if not self._rows:
-            self._rows = [Row("Nothing found. Select text first to run your own instruction on it.", heading=True)]
         self.list.fill(self._rows)
         self._move(1, start=-1)
 
@@ -405,6 +412,14 @@ class CommandWindow(QWidget):
             action = self._actions[number - 1]
             self.action_chosen.emit(action.name, action.prompt)
 
+    def _chat(self, question: str) -> None:
+        self.hide()
+        self.chat_requested.emit(question)
+
+    def _continue(self) -> None:
+        if self._state == "result":
+            self.continue_requested.emit(self.result_text())
+
     def _go(self, page: int) -> None:
         self.hide()
         self.page_requested.emit(page)
@@ -425,6 +440,7 @@ class CommandWindow(QWidget):
         self.line.setVisible(not progress)
         self.show_changes.setVisible(changes)
         self.error_label.setVisible(error)
+        self.chat_btn.setVisible(result)
         self.copy_btn.setVisible(result)
         self.primary_btn.setVisible(result)
         self.again_btn.setVisible(result or again)
