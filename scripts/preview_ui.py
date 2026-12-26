@@ -46,7 +46,7 @@ class PreviewKeychain:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("artifacts/overview.png"))
-    parser.add_argument("--page", type=int, choices=range(8), default=0)
+    parser.add_argument("--page", type=int, choices=range(9), default=0)
     parser.add_argument("--native", action="store_true", help="use the real platform style instead of offscreen")
     parser.add_argument("--width", type=int, default=1360)
     parser.add_argument("--height", type=int, default=880)

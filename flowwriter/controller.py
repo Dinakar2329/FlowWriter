@@ -21,6 +21,7 @@ from .icons import app_icon
 
 _AUTO = object()
 KEEP_ALIVE_INTERVAL_MS = 120_000
+SLOW_REPLY_MS = 6_000   # a loaded model starts within about a second
 
 
 class WorkerEvents(QObject):
@@ -108,6 +109,10 @@ class Controller(QObject):
         self.threads: list[threading.Thread] = []
         self._closed = False
         self._keep_alive_jobs: dict[str, threading.Event] = {}
+        self._slow_timer = QTimer(self)
+        self._slow_timer.setSingleShot(True)
+        self._slow_timer.setInterval(SLOW_REPLY_MS)
+        self._slow_timer.timeout.connect(self._on_slow_reply)
         self._keep_alive_timer = QTimer(self)
         self._keep_alive_timer.setInterval(KEEP_ALIVE_INTERVAL_MS)
         self._keep_alive_timer.timeout.connect(self._keep_alive_tick)
@@ -317,7 +322,7 @@ class Controller(QObject):
         self._start_request(label, instruction, text, "scratchpad")
 
     # -- requests ----------------------------------------------------------------------
-    def _start_request(self, label: str, instruction: str, text: str, mode: str):
+    def _start_request(self, label: str, instruction: str, text: str, mode: str, vary: bool = False):
         self.cancel_current()
         self.pending_mode = mode
         self.pending_action = (label, instruction)
@@ -339,6 +344,7 @@ class Controller(QObject):
         else:
             self.dashboard.scratch_state.setText("Connecting...")
             self.dashboard.scratch_result.clear()
+        self._slow_timer.start()
 
         events = self.worker_events
         gate = {"text": 0.0, "think": 0.0}
@@ -362,6 +368,7 @@ class Controller(QObject):
                 output = self.client.generate(
                     profile, key, instruction, text,
                     on_delta=on_delta, cancel=cancel, on_thinking=on_thinking,
+                    **({"vary": True} if vary else {}),
                 )
                 events.succeeded.emit(rid, output, int((time.monotonic()-started)*1000))
             except RequestCancelled:
@@ -378,9 +385,19 @@ class Controller(QObject):
     def _live(self, rid) -> bool:
         return rid == self.request_id and not self.cancel_event.is_set() and self.inflight
 
+    def _on_slow_reply(self):
+        """Nothing has arrived yet. The API does not say why, so do not claim to know."""
+        if not self.inflight:
+            return
+        if self.pending_mode == "selection":
+            self.card.show_slow()
+        else:
+            self.dashboard.scratch_slow()
+
     def _on_thinking(self, rid):
         if not self._live(rid):
             return
+        self._slow_timer.stop()
         if self.pending_mode == "selection":
             self.card.show_thinking()
         else:
@@ -389,6 +406,7 @@ class Controller(QObject):
     def _on_progress(self, rid, chunk):
         if not self._live(rid):
             return
+        self._slow_timer.stop()
         self.pending_output = chunk
         if self.pending_mode == "selection":
             self.card.show_stream(chunk)
@@ -400,6 +418,7 @@ class Controller(QObject):
             return
         self.pending_output = output
         self.inflight = False
+        self._slow_timer.stop()
         profile = self.pending_profile or self.store.active_profile()
         action, instruction = self.pending_action or ("Custom", "")
         self.pending_history_id = self.store.log_action(
@@ -409,7 +428,7 @@ class Controller(QObject):
             latency_ms=latency_ms,
         )
         if self.pending_mode == "selection":
-            self.card.show_result(output)
+            self.card.show_result(output, self.pending_text, latency_ms)
             self.dashboard.refresh()
         else:
             self.dashboard.scratch_complete(output)  # refreshes the dashboard itself
@@ -418,6 +437,8 @@ class Controller(QObject):
         if rid != self.request_id or self.cancel_event.is_set():
             return
         self.inflight = False
+        self.pending_output = ""
+        self._slow_timer.stop()
         action, instruction = self.pending_action or ("Custom", "")
         profile = self.pending_profile or self.store.active_profile()
         self.store.log_action(
@@ -464,7 +485,7 @@ class Controller(QObject):
             self.cancel_current()
             self.dashboard.refresh()
         else:
-            self.card.show_result(new_text)
+            self.card.show_result(new_text, self.pending_text)
             self.card.show_replace_failed(
                 getattr(self.selection, "last_failure", ""),
                 retry=getattr(self.selection, "can_retry", False),
@@ -472,7 +493,10 @@ class Controller(QObject):
 
     def _retry(self):
         if self.pending_action:
-            self._start_request(*self.pending_action, self.pending_text, self.pending_mode)
+            # Asking again for a finished result: file that one as discarded, and let the model vary its wording.
+            again = self.pending_history_id is not None or bool(self.pending_output)
+            self.store.update_history(self.pending_history_id, "rejected", self.card.preview_box.toPlainText())
+            self._start_request(*self.pending_action, self.pending_text, self.pending_mode, vary=again)
 
     def _test_provider(self, profile: Provider, key: str):
         def work():
@@ -553,6 +577,7 @@ class Controller(QObject):
                 latency_ms=int((time.monotonic() - self.pending_start) * 1000),
             )
         self.inflight = False
+        self._slow_timer.stop()
         self.cancel_event.set()
         self.cancel_event = threading.Event()
         self.request_id += 1

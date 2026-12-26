@@ -5,16 +5,17 @@ from datetime import date, timedelta
 import sqlite3
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QPen, QPainter
+from PySide6.QtGui import QPen, QPainter
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QTabBar, QStackedWidget,
     QProgressBar, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QStyledItemDelegate, QStyle,
 )
 
-from .dashboard_widgets import label, surface, button, divider
+from .dashboard_widgets import ElideLabel, label, surface, button, divider
 from .insights import UsageSummary, ranked_counts
 from .sources_ui import SourcesCard
+from .theme import theme
 
 
 class RankedUsage(QWidget):
@@ -39,11 +40,10 @@ class RankedUsage(QWidget):
             content.setContentsMargins(0, 0, 0, 0)
             content.setSpacing(7)
             heading = QHBoxLayout()
-            title = label(name[:38] + ("…" if len(name) > 38 else ""), wrap=True)
-            title.setToolTip(name)
+            title = ElideLabel(name)
             title.setAccessibleName(name)
             heading.addWidget(title, 1)
-            heading.addWidget(label(f"{count:,} · {count / total:.0%}", "muted"))
+            heading.addWidget(label(f"{count:,} ({count / total:.0%})", "muted"))
             content.addLayout(heading)
             bar = QProgressBar()
             bar.setObjectName("usageBar")
@@ -62,18 +62,31 @@ class CalendarCell(QStyledItemDelegate):
     def paint(self, painter, option, index):
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
-        brush = index.data(Qt.BackgroundRole)
-        painter.setBrush(brush if brush is not None else QColor("#E9E9E7"))
+        level = index.data(Qt.UserRole)
+        painter.setBrush(theme.color(f"heat{level}") if level is not None else Qt.NoBrush)
         selected = option.state & QStyle.State_Selected
-        painter.setPen(QPen(QColor("#262626"), 2) if selected else Qt.NoPen)
+        painter.setPen(QPen(theme.color("ink"), 2) if selected else Qt.NoPen)
         painter.drawRoundedRect(option.rect.adjusted(2, 2, -2, -2), 2, 2)
         painter.restore()
 
 
+class Swatch(QWidget):
+    def __init__(self, role):
+        super().__init__()
+        self.role = role
+        self.setFixedSize(12, 12)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(theme.color(self.role))
+        painter.drawRoundedRect(self.rect(), 2, 2)
+        painter.end()
+
+
 class ActivityCalendar(QWidget):
     """26 weeks of daily counts, with native keyboard and accessible cell names."""
-
-    COLORS = ("#E9E9E7", "#CCE5E1", "#9BCEC6", "#559E94", "#216D68")
 
     def __init__(self):
         super().__init__()
@@ -113,11 +126,8 @@ class ActivityCalendar(QWidget):
         body.addWidget(self.selected_day)
         legend = QHBoxLayout()
         legend.addWidget(label("Daily totals", "muted"))
-        for color, caption in zip(self.COLORS, ("0", "1", "2–3", "4–7", "8+")):
-            swatch = label("  ")
-            swatch.setFixedSize(12, 12)
-            swatch.setStyleSheet(f"background: {color}; border-radius: 2px;")
-            legend.addWidget(swatch)
+        for level, caption in enumerate(("0", "1", "2–3", "4–7", "8+")):
+            legend.addWidget(Swatch(f"heat{level}"))
             legend.addWidget(label(caption, "muted"))
         legend.addStretch()
         body.addLayout(legend)
@@ -135,7 +145,7 @@ class ActivityCalendar(QWidget):
                 item.setData(Qt.AccessibleTextRole, description)
                 item.setToolTip(description)
                 index = 0 if count == 0 else 1 if count == 1 else 2 if count < 4 else 3 if count < 8 else 4
-                item.setBackground(QColor(self.COLORS[index] if day <= today else "#F7F7F7"))
+                item.setData(Qt.UserRole, index if day <= today else None)
                 if day > today:
                     item.setFlags(Qt.NoItemFlags)
                 self.grid.setItem(row, column, item)
@@ -189,9 +199,9 @@ class InsightsPanel(QWidget):
         self.metrics = {}
         self.metric_captions = {}
         for key, title, caption in (
-            ("words", "WORDS GENERATED", "Words in saved output, including discarded results"),
-            ("completed", "TRANSFORMATIONS", "Completed generations in saved history"),
-            ("used", "RESULTS USED", "Copied or applied to the original selection"),
+            ("words", "Words generated", "Words in saved output, including discarded results"),
+            ("completed", "Transformations", "Completed generations in saved history"),
+            ("used", "Results used", "Copied or applied to the original selection"),
         ):
             card, content = surface(20, muted=True)
             value = label("—", "insightValue")
@@ -203,6 +213,7 @@ class InsightsPanel(QWidget):
             caption_label = label(caption, "muted", True)
             self.metric_captions[key] = caption_label
             content.addWidget(caption_label)
+            content.addStretch()
             self.metrics_row.addWidget(card, 1)
         usage_body.addLayout(self.metrics_row)
         self.charts_row = QBoxLayout(QBoxLayout.LeftToRight)
@@ -290,7 +301,7 @@ class InsightsPanel(QWidget):
         self.metric_captions["used"].setText(f"{summary.used:,} of {summary.completed:,} results copied or applied")
         self.metrics["used"].setToolTip(f"{summary.used:,} of {summary.completed:,} completed results were copied or applied.")
         apps = len(summary.apps)
-        self.source_count.setText(f"{apps} app{'s' if apps != 1 else ''} · select one to see details" if apps else "Grouped by app")
+        self.source_count.setText(f"{apps} app{'s' if apps != 1 else ''}. Select one to see details." if apps else "Grouped by app")
         self.sources.set_summary(summary)
         self.actions.set_counts(summary.actions)
         names = {"generated": "Generated", "replaced": "Applied to source", "copied": "Copied",

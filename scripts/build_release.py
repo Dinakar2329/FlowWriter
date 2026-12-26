@@ -18,6 +18,7 @@ def build_arguments(icon_path=None):
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
         "--onedir", "--name", "FlowWriterStudio", "--collect-all", "pynput",
         "--collect-all", "keyring", "--collect-all", "cryptography",
+        "--add-data", f"{ROOT / 'flowwriter' / 'assets'}{os.pathsep}flowwriter/assets",
         "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build"),
         "--specpath", str(ROOT / "build"),
     ]

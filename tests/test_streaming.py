@@ -146,6 +146,27 @@ def test_total_time_limit_stops_a_reply_that_trickles_forever(server, monkeypatc
     assert time.monotonic() - started < 4
 
 
+def test_a_slow_model_load_is_allowed_but_silence_mid_reply_is_not(server, monkeypatch):
+    monkeypatch.setattr(provider, "IDLE_SECONDS", 0.4)
+    monkeypatch.setattr(provider, "FIRST_REPLY_SECONDS", 5)
+    Script.steps = [(1.2, event({"content": "Loaded"})), (0, "data: [DONE]\n\n")]
+    assert ChatClient().generate(server, "", "Fix", "text") == "Loaded"
+    Script.steps = [(0, event({"content": "Start"})), (4, "data: [DONE]\n\n")]
+    started = time.monotonic()
+    with pytest.raises(ProviderError) as caught:
+        ChatClient().generate(server, "", "Fix", "text")
+    assert caught.value.code == "timeout" and time.monotonic() - started < 2.5
+
+
+def test_waiting_for_a_reply_that_never_starts_has_a_limit(server, monkeypatch):
+    monkeypatch.setattr(provider, "FIRST_REPLY_SECONDS", 0.5)
+    Script.steps = [(4, "data: [DONE]\n\n")]
+    started = time.monotonic()
+    with pytest.raises(ProviderError) as caught:
+        ChatClient().generate(server, "", "Fix", "text")
+    assert caught.value.code == "timeout" and time.monotonic() - started < 2.5
+
+
 def test_reply_size_limit(server, monkeypatch):
     monkeypatch.setattr(provider, "MAX_OUTPUT_CHARS", 50)
     Script.steps = [(0, event({"content": "y" * 20})) for _ in range(10)] + [(0, "data: [DONE]\n\n")]

@@ -70,7 +70,7 @@ def test_status_names_are_the_same_everywhere(dashboard, qt_app):
     labels = [dashboard.history_filter.itemText(i) for i in range(dashboard.history_filter.count())]
     assert labels == ["All statuses"] + list(STATUS_LABELS.values())
     texts = [item.text() for item in dashboard.home_rail.findChildren(QLabel)]
-    assert "replaced in source" in texts and "discarded" in texts and "applied to source" not in texts
+    assert "Replaced in source" in texts and "Discarded" in texts and "Applied to source" not in texts
     dashboard.store.log_action("Polish", input_text="a", output_text="b", status="rejected")
     dashboard.navigate(1)
     flush_ui(qt_app)
@@ -81,8 +81,8 @@ def test_status_names_are_the_same_everywhere(dashboard, qt_app):
 def test_navigation_names_match_page_headings(dashboard, qt_app):
     from PySide6.QtWidgets import QLabel
     for index, name in enumerate(dashboard.page_names):
-        if name in ("Overview", "Scratchpad", "Insights"):
-            continue                                            # Overview greets; the others already match
+        if name == "Home":
+            continue                                            # Home greets instead
         dashboard.navigate(index)
         headings = [item.text() for item in dashboard.pages.currentWidget().widget().findChildren(QLabel)
                     if item.objectName() == "h1"]
@@ -112,7 +112,7 @@ def test_date_label_follows_the_calendar(dashboard):
     from datetime import datetime
     dashboard.home_date.setText("An old date")
     dashboard._tick()
-    assert dashboard.home_date.text() == datetime.now().strftime("%B %d, %Y")
+    assert dashboard.home_date.text() == f"{datetime.now():%A} {datetime.now().day} {datetime.now():%B}"
 
 
 def test_recent_rows_say_which_day(dashboard, qt_app):
@@ -123,7 +123,7 @@ def test_recent_rows_say_which_day(dashboard, qt_app):
     flush_ui(qt_app)
     row = dashboard.findChildren(RecentEntry)[0]
     stamp = next(item.text() for item in row.findChildren(QLabel) if item.objectName() == "muted")
-    assert stamp.startswith("Today\n") and ("AM" in stamp or "PM" in stamp)
+    assert stamp.startswith("Polish in A very long") and "Today" in stamp and ("AM" in stamp or "PM" in stamp)
 
 
 def test_date_format_is_shared():
@@ -136,7 +136,7 @@ def test_date_format_is_shared():
 
     assert when(at(0, 12, 54), now) == "Today 12:54 PM"
     assert when(at(1, 9, 5), now) == "Yesterday 9:05 AM"
-    assert when(at(5, 18, 30), now) == "Nov 9 · 6:30 PM"
+    assert when(at(5, 18, 30), now) == "Nov 9, 6:30 PM"
     assert "2025" in when(at(400, 8, 0), now)
     assert when("not a date", now) == "not a date"
 
@@ -220,13 +220,14 @@ def test_closing_the_window_hides_it_but_never_blocks_a_system_shutdown(dashboar
     assert event.isAccepted()                                     # Windows can finish shutting down
 
 
-def test_private_mode_button_looks_like_a_switch(dashboard, qt_app):
-    assert not dashboard.private_button.isChecked() and dashboard.private_button.objectName() == ""
+def test_private_mode_is_a_switch_that_follows_the_setting(dashboard, qt_app):
+    from PySide6.QtWidgets import QCheckBox
+    switch = dashboard.private_button
+    assert isinstance(switch, QCheckBox) and not switch.isChecked()
+    switch.click()
+    assert switch.isChecked() and dashboard.store.get_pref("private_mode") == "true"
     dashboard.toggle_private()
-    assert dashboard.private_button.isChecked() and dashboard.private_button.objectName() == "privateOn"
-    assert dashboard.private_button.text() == "Private mode: On"
-    dashboard.toggle_private()
-    assert not dashboard.private_button.isChecked() and dashboard.private_button.text() == "Private mode: Off"
+    assert not switch.isChecked() and dashboard.store.get_pref("private_mode") == "false"
 
 
 def test_shortcuts_page_saves_validates_and_resets(dashboard, qt_app, monkeypatch):
@@ -250,7 +251,7 @@ def test_shortcuts_page_saves_validates_and_resets(dashboard, qt_app, monkeypatc
     dashboard.save_shortcuts()
     saved = shortcuts.load(dashboard.store)
     assert changed.count() >= 1 and saved.drag == frozenset({"alt"}) and saved.hotkey == ""   # the drag change also saved by itself
-    assert shortcuts.drag_label({"alt"}) in dashboard.shortcut_hint.text()      # "Alt", or "Option" on a Mac
+    assert shortcuts.drag_label({"alt"}) in dashboard.shortcut_status.text()      # "Alt", or "Option" on a Mac
     dashboard.reset_shortcuts()
     assert shortcuts.load(dashboard.store) == shortcuts.Shortcuts()
     assert dashboard.hotkey_edit.keySequence().toString(QKeySequence.PortableText) == "Ctrl+Alt+Space"
@@ -288,49 +289,71 @@ def test_card_streams_text_and_only_allows_replace_when_finished(qt_app):
     flush_ui(qt_app)
 
 
-def test_recent_list_keeps_its_height_when_a_refresh_arrives_while_the_window_is_open(dashboard, qt_app):
-    """A transformation finishing while the Overview is visible used to leave the list 1 px tall (blank)."""
-    from PySide6.QtTest import QTest
-    from flowwriter.dashboard_widgets import RecentEntry
-    dashboard.resize(1900, 1000)
-    for i in range(34):  # long, multi-line rows like real output
-        dashboard.store.log_action("Rephrase", input_text="in", output_text=f"Entry {i} " + "word " * 30)
-    dashboard.refresh()
-    wait_until(lambda: dashboard.recent_scroll.height() == dashboard.RECENT_MAX_HEIGHT)
-    dashboard.recent_scroll.verticalScrollBar().setValue(300)
-    QTest.qWait(50)                                       # let the window settle, as it does in real use
-    dashboard.store.log_action("Polish", input_text="in", output_text="finished while the window was open " + "word " * 30)
-    dashboard.refresh()                                   # what the controller does after a transformation
-    wait_until(lambda: dashboard.recent_scroll.height() == dashboard.RECENT_MAX_HEIGHT)
-    flush_ui(qt_app)
-    visible = [e for e in dashboard.findChildren(RecentEntry) if e.isVisible()]
-    assert len(visible) == 10
-    assert dashboard.recent_scroll.viewport().height() > 100
-
-
-def test_recent_list_recovers_from_a_short_page_to_a_full_one(dashboard, qt_app):
-    dashboard.refresh()
-    add_history(dashboard)
-    dashboard.refresh()
-    wait_until(lambda: 1 < dashboard.recent_scroll.height() < dashboard.RECENT_MAX_HEIGHT)
-    fill_history(dashboard, 12)
-    dashboard.refresh()
-    wait_until(lambda: dashboard.recent_scroll.height() == dashboard.RECENT_MAX_HEIGHT)
-
-
-def test_checkbox_rules_draw_a_visible_tick_instead_of_the_system_accent_fill():
-    from flowwriter.styles import APP_STYLESHEET, checkbox_rules
-    rules = checkbox_rules()
-    assert "QCheckBox::indicator:checked" in rules and "QCheckBox::indicator:unchecked" in rules
-    assert rules in APP_STYLESHEET
+def test_switch_pictures_show_on_and_off_in_both_themes(dashboard):
     import re
-    from PySide6.QtGui import QImage, QColor
-    for match in re.finditer(r'url\("([^"]+)"\)', rules):
-        image = QImage(match.group(1))
-        assert not image.isNull() and image.width() == 17
-    checked = QImage(re.search(r'checked \{ image: url\("([^"]+box-on\.png)', rules).group(1))
-    # a white tick must be present inside the dark box
-    assert QColor(checked.pixel(8, 10)).lightness() > 200 or QColor(checked.pixel(7, 11)).lightness() > 200
+    from PySide6.QtGui import QImage
+    from flowwriter.styles import checkbox_rules, stylesheet
+    from flowwriter.theme import DEFAULTS, theme
+    try:
+        for mode in ("light", "dark"):
+            theme.set(dashboard.store, "mode", mode)
+            rules = checkbox_rules()
+            assert rules and rules in stylesheet()
+            image = {state: QImage(re.search(state + r' \{ image: url\("([^"]+)"', rules).group(1))
+                     for state in ("unchecked", ":checked")}
+            assert all(picture.width() == 34 for picture in image.values())
+            assert image[":checked"].pixelColor(25, 10).lightness() > 240     # the knob is on the right when on
+            assert image["unchecked"].pixelColor(9, 10).lightness() > 240     # and on the left when off
+            assert image[":checked"].pixelColor(8, 10).blue() > 200           # over a blue track
+    finally:
+        theme.choice.update(DEFAULTS)
+        theme.apply()
+
+
+def test_personalization_applies_at_once_and_is_remembered(dashboard, qt_app, tmp_path):
+    from flowwriter.personalization import PersonalizationPanel
+    from flowwriter.theme import DEFAULTS, theme
+    panel = dashboard.findChild(PersonalizationPanel)
+    try:
+        dashboard.navigate(8)
+        flush_ui(qt_app)
+        light = dashboard.grab().toImage().pixelColor(700, 600).lightness()
+        panel.choices["mode", "dark"].click()
+        panel.choices["font", "geist"].click()
+        panel.choices["icons", "quiet"].click()
+        flush_ui(qt_app)
+        assert light > 230 and dashboard.grab().toImage().pixelColor(700, 600).lightness() < 60
+        assert dashboard.start_writing.font().families()[0] == "Geist"
+        theme.choice.update(DEFAULTS)
+        theme.load(dashboard.store)                                # a restart reads the saved choices
+        assert theme.choice == {"mode": "dark", "font": "geist", "icons": "quiet"}
+        assert [key for key, item in panel.choices.items() if item.isChecked()] == [
+            ("mode", "dark"), ("font", "geist"), ("icons", "quiet")]
+        dashboard.store.set_pref("ui_font", "comic")               # a damaged value falls back
+        theme.load(dashboard.store)
+        assert theme.choice["font"] == "inter"
+    finally:
+        theme.choice.update(DEFAULTS)
+        theme.apply()
+
+
+def test_text_is_readable_on_every_background_in_both_themes():
+    from PySide6.QtGui import QColor
+    from flowwriter.theme import COLORS
+
+    def light(value):
+        parts = [channel / 12.92 if channel <= .03928 else ((channel + .055) / 1.055) ** 2.4
+                 for channel in (QColor(value).redF(), QColor(value).greenF(), QColor(value).blueF())]
+        return .2126 * parts[0] + .7152 * parts[1] + .0722 * parts[2]
+
+    def contrast(one, two):
+        high, low = sorted((light(one), light(two)), reverse=True)
+        return (high + .05) / (low + .05)
+
+    for name, colors in COLORS.items():
+        for text, back in (("ink", "win"), ("ink", "sel"), ("mut", "win"), ("mut", "nav"), ("mut", "pane"), ("mut", "key"),
+                           ("on_btn", "btn"), ("ok", "ok_bg"), ("warn", "warn_bg"), ("bad", "bad_bg")):
+            assert contrast(colors[text], colors[back]) >= 4.5, (name, text, back, round(contrast(colors[text], colors[back]), 2))
 
 
 def test_writing_sources_lists_apps_and_opens_details_in_place(qt_app):
@@ -362,9 +385,9 @@ def test_icon_buttons_keep_an_even_gap_and_normal_size(qt_app):
     from flowwriter.dashboard_widgets import AppButton, button
     plain = button("Save", True)
     with_icon = button("Save", True, icon_name="check")
-    from flowwriter.styles import APP_STYLESHEET
+    from flowwriter.styles import stylesheet
     for item in (plain, with_icon):
-        item.setStyleSheet(APP_STYLESHEET)          # sizes are measured as in the app
+        item.setStyleSheet(stylesheet())            # sizes are measured as in the app
     assert isinstance(with_icon, AppButton)
     assert with_icon.sizeHint().width() > plain.sizeHint().width() + with_icon.iconSize().width()   # room for the 8 px gap
     with_icon.resize(with_icon.sizeHint())
@@ -376,11 +399,54 @@ def test_every_icon_draws_visible_pixels_and_actions_have_icons(qt_app):
     from PySide6.QtCore import QSize
     from flowwriter import icons
     from flowwriter.domain import PRESETS, PROMPT_ACTION
-    assert "stroke" not in "".join(icons.LUCIDE.values()) and "<g" not in "".join(icons.LUCIDE.values())
-    for name in icons.PATHS:
-        image = icons.icon(name).pixmap(QSize(24, 24)).toImage()
-        painted = sum(1 for x in range(image.width()) for y in range(image.height()) if image.pixelColor(x, y).alpha() > 40)
-        assert painted > 20, f"icon '{name}' draws almost nothing"
+    for name in icons.NAMES:
+        for weight in icons.WEIGHTS:
+            image = icons.icon(name, "ink", weight).pixmap(QSize(24, 24)).toImage()
+            painted = sum(1 for x in range(image.width()) for y in range(image.height()) if image.pixelColor(x, y).alpha() > 40)
+            assert painted > 20, f"icon '{name}' {weight} draws almost nothing"
     for action_name, _prompt in [*PRESETS, PROMPT_ACTION]:
-        assert icons.action_icon_name(action_name) in icons.PATHS and icons.action_icon_name(action_name) != "actions"
+        assert icons.action_icon_name(action_name) in icons.NAMES and icons.action_icon_name(action_name) != "actions"
     assert icons.action_icon_name("My own action") == "actions"       # user-made actions fall back to the bolt
+
+
+def test_switching_to_the_tested_instruction_keeps_the_users_own(dashboard, qt_app):
+    from dataclasses import replace
+    from flowwriter.domain import REPHRASE_PROMPT
+
+    def stored():
+        return next(a for a in dashboard.store.actions() if a.id == "built-in-1").prompt
+
+    action = next(a for a in dashboard.store.actions() if a.id == "built-in-1")
+    dashboard.store.save_action(replace(action, prompt="My long instruction"))
+    dashboard.navigate(3)
+    dashboard.load_actions()
+    dashboard.action_list.setCurrentRow(next(i for i, a in enumerate(dashboard._actions_cache) if a.id == "built-in-1"))
+    flush_ui(qt_app)
+    assert dashboard.action_swap.isVisible() and dashboard.action_swap.text() == "Use tested instruction"
+    dashboard.action_prompt.setPlainText("My long instruction, edited")      # not saved yet
+    dashboard.action_swap.click()
+    assert stored() == REPHRASE_PROMPT == dashboard.action_prompt.toPlainText()
+    assert dashboard.action_swap.text() == "Restore my instruction"
+    dashboard.action_swap.click()
+    assert stored() == "My long instruction, edited"
+    dashboard.action_list.setCurrentRow(0)                                   # an untouched built-in needs no button
+    assert not dashboard.action_swap.isVisible()
+
+
+def test_every_icon_name_used_in_the_code_exists():
+    """A wrong name raises while a page is being drawn, which would leave it blank."""
+    import ast
+    from pathlib import Path
+    from flowwriter import icons
+    used = set()
+    for path in (Path(icons.__file__).parent).glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+            values = [node.args[0]] if name in ("icon", "icon_button") and node.args else []
+            values += [word.value for word in node.keywords if word.arg == "icon_name"]
+            used |= {(path.name, part.value) for value in values for part in ast.walk(value)
+                     if isinstance(part, ast.Constant) and isinstance(part.value, str)}
+    assert len(used) > 15
+    assert not {item for item in used if item[1] not in icons.NAMES}

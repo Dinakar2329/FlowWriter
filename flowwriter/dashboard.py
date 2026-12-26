@@ -1,26 +1,28 @@
 """Native premium desktop dashboard, reusable action library and local history."""
 from __future__ import annotations
+from dataclasses import replace
 from datetime import datetime, timedelta
 import threading
 
-from PySide6.QtCore import Qt, Signal, QSize, QTimer, QObject
-from PySide6.QtGui import QColor, QPainter, QFont, QGuiApplication, QKeySequence
+from PySide6.QtCore import Qt, QRectF, Signal, QSize, QTimer, QObject
+from PySide6.QtGui import QPainter, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
     QScrollArea, QTextEdit, QLineEdit, QListWidget,
     QCheckBox, QStackedWidget, QSplitter, QKeySequenceEdit,
-    QPlainTextEdit, QApplication, QBoxLayout, QSizePolicy,
+    QPlainTextEdit, QApplication, QBoxLayout,
 )
 from . import shortcuts
-from .domain import Action, Provider, DEFAULT_EXCLUDED_TITLES, MAX_ACTIONS_PER_FACE, make_id, normalized_base_url
-from .labels import METRIC_CAPTIONS, STATUS_ORDER, status_label, when, day_text, clock_text
-from .styles import APP_STYLESHEET
-from .icons import icon, app_icon, action_icon_name
-from .dashboard_widgets import (FlowArtwork, RecentEntry, ReadableText, SelectField, SelectionDelegate,
-                                label, surface, button, divider, icon_button, SoftScrollArea,
-                                FeedScrollArea, Pager)
+from .domain import (Action, Provider, DEFAULT_EXCLUDED_TITLES, MAX_ACTIONS_PER_FACE, RECOMMENDED_PROMPTS,
+                     make_id, normalized_base_url)
+from .labels import METRIC_CAPTIONS, STATUS_ORDER, status_label, when
+from .theme import theme
+from .icons import icon, app_icon, action_tile
+from .dashboard_widgets import (ElideLabel, HeroCard, IconView, RecentEntry, ReadableText, SelectField,
+                                SelectionDelegate, Pager, SoftScrollArea, button, divider, icon_button, label, surface)
 from .insights_ui import InsightsPanel
-from .dialogs import LightDialog, MessageBox
+from .dialogs import ThemedDialog, MessageBox
+from .personalization import PersonalizationPanel
 
 
 def scroll_page():
@@ -31,8 +33,8 @@ def scroll_page():
     content = QWidget()
     content.setObjectName("page")
     layout = QVBoxLayout(content)
-    layout.setContentsMargins(36, 18, 36, 36)
-    layout.setSpacing(24)
+    layout.setContentsMargins(28, 22, 28, 28)
+    layout.setSpacing(18)
     layout.setAlignment(Qt.AlignTop)
     area.setWidget(content)
     return area, layout
@@ -43,7 +45,7 @@ def section_heading(title, sub=None):
     box.setSpacing(3)
     box.addWidget(label(title, "h1"))
     if sub:
-        box.addWidget(label(sub, "muted"))
+        box.addWidget(label(sub, "muted", True))
     return box
 
 
@@ -62,9 +64,11 @@ class SearchEvents(QObject):
 
 
 class ActivityBars(QWidget):
+    """The last seven days: the count above each bar and the weekday below it."""
+
     def __init__(self):
         super().__init__()
-        self.setMinimumHeight(155)
+        self.setFixedHeight(126)
         self.series = [0] * 7
 
     def set_series(self, values):
@@ -77,27 +81,24 @@ class ActivityBars(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        labels = [(datetime.now().astimezone().date() - timedelta(days=d)).strftime("%a") for d in range(6, -1, -1)]
-        mx = max(max(self.series, default=0), 1)
-        gap = max(12, w / 8)
-        bar_w = min(32, (w - gap * 2) / 13)
+        font = theme.font(12)
+        p.setFont(font)
+        slot, room = self.width() / 7, self.height() - 44
+        peak = max(max(self.series, default=0), 1)
+        today = datetime.now().astimezone().date()
         for i, value in enumerate(self.series):
-            x = gap + i * (w - 2 * gap) / 6
-            ht = max(5, (h - 50) * value / mx)
+            tall = 3 + (room - 3) * value / peak
+            left, top = i * slot, 20 + room - tall
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#E9E9E9"))
-            p.drawRoundedRect(int(x-bar_w/2), 9, int(bar_w), int(h-50), 6, 6)
-            if value:
-                p.setBrush(QColor("#327A74"))
-                p.drawRoundedRect(int(x-bar_w/2), int(h-41-ht), int(bar_w), int(ht), 6, 6)
-            p.setPen(QColor("#736F67"))
-            p.setFont(QFont("Segoe UI", 9))
-            p.drawText(int(x-22), h-22, 44, 17, Qt.AlignCenter, labels[i])
+            p.setBrush(theme.color("acc" if value else "edge"))
+            p.drawRoundedRect(QRectF(left + slot / 2 - 8, top, 16, tall), min(4, tall / 2), min(4, tall / 2))
+            p.setPen(theme.color("mut"))
+            p.drawText(QRectF(left, top - 19, slot, 16), Qt.AlignCenter, f"{value:,}")
+            p.drawText(QRectF(left, self.height() - 19, slot, 18), Qt.AlignCenter, f"{today - timedelta(days=6 - i):%a}"[:1])
         p.end()
 
 
-class HistoryDialog(LightDialog):
+class HistoryDialog(ThemedDialog):
     def __init__(self, record, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Transformation details")
@@ -107,17 +108,16 @@ class HistoryDialog(LightDialog):
         main.setContentsMargins(24, 22, 24, 22)
         main.setSpacing(15)
         header = QHBoxLayout()
-        header.addWidget(label(record["action"], "h2"))
-        header.addStretch()
+        header.addWidget(ElideLabel(record["action"], "h2"), 1)
         header.addWidget(label(status_label(record["status"]), "chip"))
         main.addLayout(header)
-        main.addWidget(label(f"{time_text(record['created_at'])}   ·   {record['provider_name']} / {record['model']}", "muted"))
+        main.addWidget(ElideLabel(f"{time_text(record['created_at'])}, {record['provider_name']}, {record['model']}", "muted"))
         parts = QSplitter(Qt.Horizontal)
-        for title, text in (("ORIGINAL", record["input_text"]), ("TRANSFORMED", record["output_text"])):
+        for title, text in (("Original", record["input_text"]), ("Result", record["output_text"])):
             box = QWidget()
             layout = QVBoxLayout(box)
             layout.setContentsMargins(1, 1, 1, 1)
-            layout.addWidget(label(title, "eyebrow"))
+            layout.addWidget(label(title, "fieldLabel"))
             edit = QPlainTextEdit()
             edit.setReadOnly(True)
             edit.setPlainText(text)
@@ -137,8 +137,9 @@ class HistoryDialog(LightDialog):
 
 
 class MainWindow(QMainWindow):
-    RECENT_PAGE_SIZE = 10
-    RECENT_MAX_HEIGHT = 350
+    RECENT_MIN, RECENT_MAX = 5, 10    # rows on Home; a taller window shows more
+    RAIL_WIDTH = 272
+    ACTION_ROW = 38
     scratchpad_requested = Signal(str, str, str)
     scratch_copied = Signal(str)
     provider_test_requested = Signal(object, str)
@@ -160,27 +161,28 @@ class MainWindow(QMainWindow):
         self.search_events = SearchEvents()
         self.search_events.progress.connect(self._search_progress)
         self.search_events.found.connect(self._search_found)
-        self.setWindowTitle("FlowWriter Studio · Your writing workspace")
+        self.setWindowTitle("FlowWriter Studio")
         self.setWindowIcon(app_icon())
-        self.resize(1360, 880)
+        self.resize(1180, 780)
         self.setMinimumSize(920, 620)
-        self.setStyleSheet(APP_STYLESHEET)
+        theme.load(store)
+        theme.changed.connect(self._theme_changed)
         root = QWidget()
         root.setObjectName("root")
         self.setCentralWidget(root)
         wrapper = QHBoxLayout(root)
-        wrapper.setContentsMargins(0, 14, 14, 14)
+        wrapper.setContentsMargins(0, 0, 0, 0)
         wrapper.setSpacing(0)
+        self.page_names = ["Home", "History", "Scratchpad", "Actions", "Models", "Privacy", "Insights", "Shortcuts",
+                           "Personalization"]
         self._build_sidebar(wrapper)
         workspace = QFrame()
         workspace.setObjectName("workspace")
         workspace_layout = QVBoxLayout(workspace)
-        # Keep rectangular viewports wholly inside the workspace's rounded ends.
-        workspace_layout.setContentsMargins(1, 26, 1, 26)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
         self.pages = QStackedWidget()
         workspace_layout.addWidget(self.pages)
         wrapper.addWidget(workspace, 1)
-        self.page_names = ["Overview", "History", "Scratchpad", "Actions", "Providers", "Privacy", "Insights", "Shortcuts"]
         self.home, self.home_layout = scroll_page()
         self.history, self.history_layout = scroll_page()
         self.scratchpad, self.scratch_layout = scroll_page()
@@ -189,10 +191,11 @@ class MainWindow(QMainWindow):
         self.privacypage, self.privacy_layout = scroll_page()
         self.insights, self.insights_layout = scroll_page()
         self.shortcutspage, self.shortcuts_layout = scroll_page()
+        self.personalpage, self.personal_layout = scroll_page()
         self.insights_panel = InsightsPanel(self.store)
         self.insights_layout.addWidget(self.insights_panel)
         for page in (self.home, self.history, self.scratchpad, self.actionpage, self.providerspage,
-                     self.privacypage, self.insights, self.shortcutspage):
+                     self.privacypage, self.insights, self.shortcutspage, self.personalpage):
             self.pages.addWidget(page)
         self._make_home()
         self._make_history()
@@ -201,9 +204,10 @@ class MainWindow(QMainWindow):
         self._make_providers()
         self._make_privacy()
         self._make_shortcuts()
+        self.personal_layout.addLayout(section_heading("Personalization", "Changes apply straight away."))
+        self.personal_layout.addWidget(PersonalizationPanel(self.store))
         self.navigate(0)
         self.refresh()
-        QTimer.singleShot(0, self._adapt_home)
         # A tray app can run for days: keep the date and the 7-day chart current.
         self._clock = QTimer(self)
         self._clock.setInterval(60_000)
@@ -212,58 +216,63 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._style_caption()
+
+    def _style_caption(self):
         if QApplication.platformName() == "windows":
             from .windows import apply_titlebar
-            apply_titlebar(int(self.winId()))
+            apply_titlebar(int(self.winId()), theme.dark, theme.hex("nav"), theme.hex("mut"), theme.hex("line"))
+
+    def _theme_changed(self):
+        self._style_caption()
+        self.update()
 
     def _build_sidebar(self, parent):
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(224)
+        sidebar.setFixedWidth(212)
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(16, 24, 16, 14)
-        layout.setSpacing(2)
+        layout.setContentsMargins(10, 14, 10, 12)
+        layout.setSpacing(1)
         brand = QHBoxLayout()
-        brand.setSpacing(9)
-        mark = QLabel()
-        mark.setPixmap(icon("brand").pixmap(QSize(30, 30), self.devicePixelRatioF()))
-        brand.addWidget(mark)
+        brand.setContentsMargins(10, 0, 0, 0)
+        brand.setSpacing(10)
+        brand.addWidget(IconView(icon("brand"), 24))
         brand.addWidget(label("FlowWriter", "logo"), 1)
         layout.addLayout(brand)
-        layout.addSpacing(24)
-        self.nav_buttons = [None] * 8
-        for icon_name, name, i in [
-            ("overview", "Overview", 0), ("history", "History", 1), ("insights", "Insights", 6),
-            ("edit", "Scratchpad", 2), ("actions", "Actions", 3),
-            ("providers", "Providers", 4), ("shield", "Privacy", 5), ("keyboard", "Shortcuts", 7),
-        ]:
+        layout.addSpacing(12)
+        self.nav_icons = {0: "home", 2: "edit", 1: "history", 6: "insights",
+                          8: "palette", 3: "actions", 4: "providers", 7: "keyboard", 5: "shield"}
+        self.nav_buttons = [None] * len(self.page_names)
+        for index, icon_name in self.nav_icons.items():
+            if index == 8:
+                heading = label("Settings", "navHeading")
+                heading.setContentsMargins(10, 12, 0, 4)
+                layout.addWidget(heading)
+            name = self.page_names[index]
             btn = button("  " + name, icon_name=icon_name)
-            btn.setIconSize(QSize(21, 21))
+            btn.setIconSize(QSize(20, 20))
             btn.setAccessibleName(name)
             btn.setCheckable(True)
-            btn.setFixedHeight(38)
+            btn.setFixedHeight(34)
             btn.setObjectName("navButton")
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.clicked.connect(lambda checked=False, j=i: self.navigate(j))
-            self.nav_buttons[i] = btn
+            btn.clicked.connect(lambda checked=False, j=index: self.navigate(j))
+            self.nav_buttons[index] = btn
             layout.addWidget(btn)
         layout.addStretch()
-        card, box = surface(16)
-        self.shortcut_card = card
-        box.setSpacing(12)
-        box.addWidget(label("A LITTLE SHORTCUT", "eyebrow"))
-        box.addWidget(label("Great writing.\nOne selection away.", "h3", True))
-        self.shortcut_hint = label(shortcuts.load(self.store).describe(), "muted", True)
-        box.addWidget(self.shortcut_hint)
-        layout.addWidget(card)
-        layout.addSpacing(7)
-        self.private_button = button("Private mode: Off", icon_name="lock")
-        self.private_button.setCheckable(True)
-        self.private_button.setAccessibleName("Private mode")
+        # Shown only when the global shortcut could not be registered.
+        self.shortcut_hint = label("", "muted", True)
+        self.shortcut_hint.setContentsMargins(10, 0, 6, 8)
+        self.shortcut_hint.hide()
+        layout.addWidget(self.shortcut_hint)
+        self.private_button = QCheckBox("Private mode")
+        self.private_button.setCursor(Qt.PointingHandCursor)
+        self.private_button.setToolTip("While this is on, new results are not saved to History.")
         self.private_button.clicked.connect(self.toggle_private)
-        layout.addWidget(self.private_button)
-        layout.addSpacing(8)
-        layout.addWidget(label("FLOWWRITER STUDIO", "eyebrow"))
+        private_row = QHBoxLayout()
+        private_row.setContentsMargins(10, 4, 6, 0)
+        private_row.addWidget(self.private_button)
+        layout.addLayout(private_row)
         parent.addWidget(sidebar)
 
     def navigate(self, index):
@@ -272,6 +281,7 @@ class MainWindow(QMainWindow):
         for i, btn in enumerate(self.nav_buttons):
             btn.setChecked(i == index)
             btn.setObjectName("navActive" if i == index else "navButton")
+            btn.setIcon(icon(self.nav_icons[i], "ink" if i == index else "mut", "fill" if i == index else "regular"))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
         if index in (0, 1):
@@ -289,97 +299,76 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "shortcut_card"):
-            self.shortcut_card.setVisible(self.height() >= 780)
         if hasattr(self, "home_columns"):
             self._adapt_home()
         if hasattr(self, "action_columns"):
-            compact = self.width() < 1200
+            compact = self.width() < 1000
             self.action_columns.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
-            self.action_list.setMaximumHeight(180 if compact else 16777215)
+            self._fit_action_list()
 
     def _adapt_home(self):
-        # Stack the rail below the feed at compact desktop window sizes.
-        wide = self.width() >= 1200
+        # Stack the summary cards below the list when the window is narrow.
+        wide = self.width() >= 1000
         self.home_columns.setDirection(QBoxLayout.LeftToRight if wide else QBoxLayout.TopToBottom)
-        if wide:
-            self.home_rail.setFixedWidth(268)
-        else:
-            self.home_rail.setMaximumWidth(16777215)
-            self.home_rail.setMinimumWidth(0)
-        self.hero_art.setVisible(self.width() >= 1050)
+        self.home_rail.setMinimumWidth(self.RAIL_WIDTH if wide else 0)
+        self.home_rail.setMaximumWidth(self.RAIL_WIDTH if wide else 16777215)
+        if self._recent_room() != getattr(self, "_recent_count", self._recent_room()):
+            self._load_recent()
 
     def _make_home(self):
-        heading = QHBoxLayout()
-        heading.addLayout(section_heading("Welcome back.", "A little less effort. A lot more flow."))
-        heading.addStretch()
+        heading = QVBoxLayout()
+        heading.setSpacing(3)
+        heading.addWidget(label("Welcome back", "h1"))
         self.home_date = label("", "muted")
         heading.addWidget(self.home_date)
         self._update_date()
         self.home_layout.addLayout(heading)
 
         self.home_columns = QBoxLayout(QBoxLayout.LeftToRight)
-        self.home_columns.setSpacing(26)
+        self.home_columns.setSpacing(18)
         left = QVBoxLayout()
-        left.setSpacing(26)
-        hero = QFrame()
-        hero.setObjectName("hero")
-        hbox = QHBoxLayout(hero)
-        hbox.setContentsMargins(26, 20, 20, 20)
-        text = QVBoxLayout()
-        text.setSpacing(8)
-        text.addWidget(label("A CLEARER WAY TO WRITE", "heroEyebrow"))
+        left.setSpacing(12)
+        hero = HeroCard()
+        text = QVBoxLayout(hero)
+        text.setContentsMargins(24, 20, 24, 20)
+        text.setSpacing(4)
         text.addWidget(label("Good ideas. Better words.", "heroText", True))
         text.addWidget(label("Make your next sentence a great one.", "heroSub", True))
-        text.addSpacing(5)
-        self.start_writing = button("Start writing", icon_name="edit")
+        text.addSpacing(12)
+        self.start_writing = button("Start writing")
+        self.start_writing.setIcon(icon("edit", "#16203F"))
+        self.start_writing.setIconSize(QSize(18, 18))
         self.start_writing.setObjectName("heroButton")
-        self.start_writing.setMaximumWidth(155)
         self.start_writing.clicked.connect(lambda: self.navigate(2))
         text.addWidget(self.start_writing, 0, Qt.AlignLeft)
-        hbox.addLayout(text, 1)
-        self.hero_art = FlowArtwork()
-        hbox.addWidget(self.hero_art)
         left.addWidget(hero)
 
         recent_heading = QHBoxLayout()
-        recent_heading.addWidget(label("Recent transformations", "h2"))
+        recent_heading.setContentsMargins(0, 6, 0, 0)
+        recent_heading.addWidget(label("Recent", "h2"))
         recent_heading.addStretch()
-        see_all = button("View history", icon_name="arrow-up")
-        see_all.setObjectName("textButton")
-        see_all.clicked.connect(lambda: self.navigate(1))
-        recent_heading.addWidget(see_all)
+        self.see_all = button("View history")
+        self.see_all.setObjectName("textButton")
+        self.see_all.clicked.connect(lambda: self.navigate(1))
+        recent_heading.addWidget(self.see_all)
         left.addLayout(recent_heading)
-        recent_card, rv = surface(8, muted=True)
-        rv.setSpacing(4)
+        recent_card, rv = surface(0)
+        rv.setSpacing(0)
         # Empty state (built once, shown only when there is no saved history).
         self.home_empty = QWidget()
         content = QVBoxLayout(self.home_empty)
-        content.setContentsMargins(22, 30, 22, 30)
-        content.setSpacing(12)
-        mark = QLabel()
-        mark.setPixmap(icon("edit", "#8B8067").pixmap(QSize(30, 30), self.devicePixelRatioF()))
-        content.addWidget(mark)
-        content.addWidget(label("Room for your next great idea.", "h2", True))
-        content.addWidget(label("Start in Scratchpad or select text in any app. Your saved transformations will appear here.", "muted", True))
-        start = button("Open Scratchpad", icon_name="arrow")
+        content.setContentsMargins(20, 20, 20, 20)
+        content.setSpacing(6)
+        content.addWidget(label("Nothing saved yet", "h2"))
+        content.addWidget(label("Select text in any app and open the wheel, or start in Scratchpad. Your results will appear here.", "muted", True))
+        content.addSpacing(6)
+        start = button("Open Scratchpad", icon_name="edit")
         start.clicked.connect(lambda: self.navigate(2))
         content.addWidget(start, 0, Qt.AlignLeft)
         rv.addWidget(self.home_empty)
-        # Page of entries: scrolls inside the card when taller than RECENT_MAX_HEIGHT.
-        self.recent_scroll = FeedScrollArea(max_height=self.RECENT_MAX_HEIGHT)
-        self.recent_scroll.setAccessibleName("Recent transformations")
-        recent_content = QWidget()
-        recent_content.setObjectName("page")
-        self.home_recent = QVBoxLayout(recent_content)
-        self.home_recent.setContentsMargins(0, 0, 0, 0)
+        self.home_recent = QVBoxLayout()
         self.home_recent.setSpacing(0)
-        self.recent_scroll.setWidget(recent_content)
-        rv.addWidget(self.recent_scroll)
-        self.recent_pager = Pager()
-        self.recent_pager.page_requested.connect(self.go_to_recent_page)
-        rv.addWidget(self.recent_pager)
-        self._recent_page = 0
+        rv.addLayout(self.home_recent)
         left.addWidget(recent_card)
         left.addStretch()
         self.home_columns.addLayout(left, 1)
@@ -387,39 +376,38 @@ class MainWindow(QMainWindow):
         self.home_rail = QWidget()
         rail = QVBoxLayout(self.home_rail)
         rail.setContentsMargins(0, 0, 0, 0)
-        rail.setSpacing(20)
-        metrics, metric_box = surface(23, muted=True)
-        metric_box.addWidget(label("YOUR WRITING AT A GLANCE", "eyebrow"))
-        metric_box.addSpacing(8)
+        rail.setSpacing(14)
+        metrics, metric_box = surface(18)
+        metric_box.setSpacing(12)
+        metric_box.addWidget(label("Your writing", "h2"))
         self.metric_labels = {}
         for key, title in METRIC_CAPTIONS.items():
             row = QHBoxLayout()
+            row.addWidget(label(title, "muted"), 1)
             count = label("0", "bigMetric")
             self.metric_labels[key] = count
             row.addWidget(count)
-            row.addSpacing(8)
-            row.addWidget(label(title, "muted"), 1, Qt.AlignVCenter)
             metric_box.addLayout(row)
-        metric_box.addSpacing(8)
-        metric_box.addWidget(divider())
-        metric_box.addSpacing(8)
-        privacy_row = QHBoxLayout()
-        shield = QLabel()
-        shield.setPixmap(icon("shield", "#5E7358").pixmap(QSize(20, 20), self.devicePixelRatioF()))
-        privacy_row.addWidget(shield)
-        self.home_privacy_status = label("Encrypted local history", "h3", True)
-        privacy_row.addWidget(self.home_privacy_status, 1)
-        metric_box.addLayout(privacy_row)
-        self.home_privacy_detail = label("Saved writing stays on this device. You choose your AI provider.", "muted", True)
-        metric_box.addWidget(self.home_privacy_detail)
         rail.addWidget(metrics)
 
-        activity, activity_box = surface(20)
+        activity, activity_box = surface(18)
         activity_box.addWidget(label("This week", "h2"))
-        activity_box.addWidget(label("Transformations over the last 7 days", "muted", True))
         self.activity_chart = ActivityBars()
         activity_box.addWidget(self.activity_chart)
         rail.addWidget(activity)
+
+        privacy_row = QHBoxLayout()
+        privacy_row.setContentsMargins(4, 0, 4, 0)
+        privacy_row.setSpacing(12)
+        privacy_row.addWidget(IconView(icon("shield", "mut"), 20), 0, Qt.AlignTop)
+        privacy_text = QVBoxLayout()
+        privacy_text.setSpacing(2)
+        self.home_privacy_status = label("Encrypted local history", "h3", True)
+        privacy_text.addWidget(self.home_privacy_status)
+        self.home_privacy_detail = label("Saved writing stays on this device. You choose your AI provider.", "muted", True)
+        privacy_text.addWidget(self.home_privacy_detail)
+        privacy_row.addLayout(privacy_text, 1)
+        rail.addLayout(privacy_row)
         rail.addStretch()
         self.home_columns.addWidget(self.home_rail)
         self.home_layout.addLayout(self.home_columns)
@@ -429,7 +417,7 @@ class MainWindow(QMainWindow):
         toolbar = QHBoxLayout()
         self.history_search = QLineEdit()
         self.history_search.setPlaceholderText("Search text, actions, models...")
-        self.history_search.addAction(icon("search", "#81796B"), QLineEdit.LeadingPosition)
+        self.history_search.addAction(icon("search", "mut"), QLineEdit.LeadingPosition)
         self.history_search.setClearButtonEnabled(True)
         self._history_search_timer = QTimer(self)
         self._history_search_timer.setSingleShot(True)
@@ -504,24 +492,33 @@ class MainWindow(QMainWindow):
         self.reload_scratch_actions()
 
     def _make_actions(self):
-        self.actions_layout.addLayout(section_heading("Actions", "Customize the two-sided selection wheel and your prompts."))
+        self.actions_layout.addLayout(section_heading("Actions", "The tools on your wheel and what each one tells the model."))
         card, v = surface(22)
         row = QBoxLayout(QBoxLayout.LeftToRight)
         self.action_columns = row
         self.action_list = QListWidget()
         self.action_list.setItemDelegate(SelectionDelegate(self.action_list))
         self.action_list.setMinimumWidth(220)
+        self.action_list.setIconSize(QSize(26, 26))
+        self.action_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.action_list.currentRowChanged.connect(self.action_selected)
-        row.addWidget(self.action_list, 2)
+        row.addWidget(self.action_list, 2, Qt.AlignTop)
         right = QVBoxLayout()
         right.addWidget(label("Action name", "fieldLabel"))
         self.action_name = QLineEdit()
         right.addWidget(self.action_name)
-        right.addWidget(label("Instruction template", "fieldLabel"))
+        prompt_row = QHBoxLayout()
+        prompt_row.addWidget(label("Instruction", "fieldLabel"))
+        prompt_row.addStretch()
+        self.action_swap = button("Use tested instruction")
+        self.action_swap.clicked.connect(self.swap_instruction)
+        self.action_swap.hide()
+        prompt_row.addWidget(self.action_swap)
+        right.addLayout(prompt_row)
         self.action_prompt = QTextEdit()
-        self.action_prompt.setMinimumHeight(185)
+        self.action_prompt.setMinimumHeight(260)
         right.addWidget(self.action_prompt)
-        right.addWidget(label("Radial menu face", "fieldLabel"))
+        right.addWidget(label("Side of the wheel", "fieldLabel"))
         self.action_face = SelectField()
         self.action_face.addItems(["Front", "Back"])
         right.addWidget(self.action_face)
@@ -539,13 +536,13 @@ class MainWindow(QMainWindow):
         right.addLayout(foot)
         row.addLayout(right, 5)
         v.addLayout(row)
-        v.addWidget(label("Every action uses the active provider. The wheel switches faces using the scroll wheel.", "muted", True))
+        v.addWidget(label("Every action uses the active model. Scroll on the wheel to switch between its front and back.", "muted", True))
         self.actions_layout.addWidget(card)
         self.actions_layout.addStretch()
         self._actions_cache = []
 
     def _make_providers(self):
-        self.providers_layout.addLayout(section_heading("Providers", "Bring any OpenAI-compatible API endpoint or a local model, such as Ollama."))
+        self.providers_layout.addLayout(section_heading("Models", "Bring any OpenAI-compatible API endpoint or a local model, such as Ollama."))
         card, v = surface(22)
         row = QHBoxLayout()
         row.addWidget(label("Saved provider", "h3"))
@@ -603,7 +600,7 @@ class MainWindow(QMainWindow):
         self.provider_keep_alive.clicked.connect(self._mark_provider_dirty)
         self.provider_keep_alive.toggled.connect(self._show_keep_alive_status)
         foot = QHBoxLayout()
-        self.test_button = button("Test connection", icon_name="providers")
+        self.test_button = button("Test connection", icon_name="test")
         self.test_button.clicked.connect(self.test_profile)
         foot.addWidget(self.test_button)
         delete = button("Delete provider", icon_name="trash")
@@ -629,7 +626,7 @@ class MainWindow(QMainWindow):
         self.history_enabled = QCheckBox("Save transformation history")
         self.history_enabled.toggled.connect(lambda enabled: self._privacy_set("save_history", enabled))
         v.addWidget(self.history_enabled)
-        self.private_toggle = QCheckBox("Private mode — never save new transformations")
+        self.private_toggle = QCheckBox("Private mode: never save new transformations")
         self.private_toggle.toggled.connect(lambda enabled: self._privacy_set("private_mode", enabled))
         v.addWidget(self.private_toggle)
         self.privacy_encryption = label("", "muted", True)
@@ -645,15 +642,14 @@ class MainWindow(QMainWindow):
         v.addLayout(exclude_row)
         v.addWidget(label("Selection capture is skipped when a source window title contains one of these phrases. Common password managers are listed until you change this. It is not a guarantee against sensitive fields in other apps.", "muted", True))
         v.addWidget(label("Storage location", "fieldLabel"))
-        v.addWidget(label(str(self.store.path), "muted", True))
+        v.addWidget(ElideLabel(str(self.store.path), "muted", Qt.ElideMiddle))
         self.privacy_layout.addWidget(card)
         delete_card, p = surface(23)
         p.addWidget(label("Delete history", "h2"))
         p.addWidget(label("Remove all saved transformations on this device. This action cannot be undone.", "muted", True))
         clear = button("Delete all history", icon_name="trash")
         clear.clicked.connect(self.clear_history)
-        clear.setMaximumWidth(185)
-        p.addWidget(clear)
+        p.addWidget(clear, 0, Qt.AlignLeft)
         self.privacy_layout.addWidget(delete_card)
         self.privacy_layout.addStretch()
 
@@ -708,10 +704,10 @@ class MainWindow(QMainWindow):
         self.shortcuts_layout.addWidget(card)
         self.shortcuts_layout.addStretch()
 
-    def _shortcut_hint_text(self, value):
-        if self._shortcut_error:
-            return "Your global shortcut is not active. Open Shortcuts to choose another."
-        return value.describe()
+    def _show_shortcut_hint(self):
+        self.shortcut_hint.setText(
+            "Your global shortcut is not active. Open Shortcuts to choose another." if self._shortcut_error else "")
+        self.shortcut_hint.setVisible(bool(self._shortcut_error))
 
     def load_shortcuts(self, value=None):
         value = value or shortcuts.load(self.store)
@@ -725,13 +721,13 @@ class MainWindow(QMainWindow):
         for widget in widgets:
             widget.blockSignals(False)
         self.shortcut_status.setText(self._shortcut_error or value.describe())
-        self.shortcut_hint.setText(self._shortcut_hint_text(value))
+        self._show_shortcut_hint()
 
     def show_shortcut_status(self, text, ok=True):
         """Show the result of applying shortcuts. A failure stays visible until the next successful apply."""
         self._shortcut_error = "" if ok else text
         self.shortcut_status.setText(text)
-        self.shortcut_hint.setText(self._shortcut_hint_text(shortcuts.load(self.store)))
+        self._show_shortcut_hint()
         if not ok:
             self.statusBar().showMessage(text, 8000)
 
@@ -798,11 +794,6 @@ class MainWindow(QMainWindow):
     def _show_private_state(self, on):
         """The sidebar switch reads as a switch: filled and amber when on."""
         self.private_button.setChecked(on)
-        self.private_button.setText("Private mode: " + ("On" if on else "Off"))
-        self.private_button.setIcon(icon("lock", "#28241D" if on else "#262626"))
-        self.private_button.setObjectName("privateOn" if on else "")
-        self.private_button.style().unpolish(self.private_button)
-        self.private_button.style().polish(self.private_button)
 
     def save_exclusions(self):
         self.store.set_pref("excluded_titles", self.excluded_titles.text().strip())
@@ -846,6 +837,9 @@ class MainWindow(QMainWindow):
             QApplication.clipboard().setText(text)
             self.scratch_copied.emit(text)
 
+    def scratch_slow(self):
+        self._set_scratch_state("The model may be loading…", "statusWarn")
+
     def scratch_thinking(self):
         if not self.scratch_result.toPlainText():
             self._set_scratch_state("Thinking…", "statusWarn")
@@ -879,15 +873,22 @@ class MainWindow(QMainWindow):
         selected_idx = 0
         for i, item in enumerate(self._actions_cache):
             from PySide6.QtWidgets import QListWidgetItem
-            entry = QListWidgetItem(icon(action_icon_name(item.name)), item.name)
+            entry = QListWidgetItem(action_tile(item.name), item.name)
             entry.setData(Qt.UserRole, item.id)
+            entry.setSizeHint(QSize(0, self.ACTION_ROW))      # Windows' own style draws much taller rows
             self.action_list.addItem(entry)
             if item.id == oldid:
                 selected_idx = i
         self.action_list.blockSignals(False)
+        self._fit_action_list()
         if self._actions_cache:
             self.action_list.setCurrentRow(selected_idx)
         self.reload_scratch_actions()
+
+    def _fit_action_list(self):
+        """Show whole rows only: every action when there is room beside the form, five when stacked above it."""
+        rows = max(self.action_list.count(), 1)
+        self.action_list.setFixedHeight((min(rows, 5) if self.width() < 1000 else rows) * self.ACTION_ROW)
 
     def action_selected(self, index):
         if 0 <= index < len(self._actions_cache):
@@ -895,10 +896,37 @@ class MainWindow(QMainWindow):
             self.action_name.setText(item.name)
             self.action_prompt.setPlainText(item.prompt)
             self.action_face.setCurrentIndex(item.face)
+            tested = RECOMMENDED_PROMPTS.get(item.id)
+            saved = self.store.get_pref("previous_prompt:" + item.id)
+            self.action_swap.setVisible(bool(tested and (item.prompt != tested or saved)))
+            if item.prompt == tested:
+                self.action_swap.setText("Restore my instruction")
+                self.action_swap.setToolTip("Bring back the instruction you used before.")
+            else:
+                self.action_swap.setText("Use tested instruction")
+                self.action_swap.setToolTip("Switch to FlowWriter's own instruction. Yours is kept, so you can restore it.")
+
+    def swap_instruction(self):
+        """Switch a built-in action between the user's instruction and the tested one."""
+        index = self.action_list.currentRow()
+        if not (0 <= index < len(self._actions_cache)):
+            return
+        item = self._actions_cache[index]
+        tested, key = RECOMMENDED_PROMPTS[item.id], "previous_prompt:" + item.id
+        if item.prompt == tested:
+            prompt = self.store.get_pref(key)
+        else:
+            prompt = tested
+            # Keep what the editor shows, so edits that were not saved yet are not lost either.
+            self.store.set_pref(key, self.action_prompt.toPlainText().strip() or item.prompt)
+        self.store.save_action(replace(item, prompt=prompt))
+        self.load_actions()
+        self.action_changed.emit()
 
     def new_action(self):
         self.action_list.clearSelection()
         self.action_list.setCurrentRow(-1)
+        self.action_swap.hide()
         self.action_name.clear()
         self.action_prompt.clear()
         self.action_face.setCurrentIndex(0)
@@ -915,7 +943,7 @@ class MainWindow(QMainWindow):
         face = self.action_face.currentIndex()
         count = len([a for a in self.store.actions() if a.face == face and a.id != action_id])
         if count >= MAX_ACTIONS_PER_FACE:
-            MessageBox.warning(self, "Action limit", f"Each radial face supports {MAX_ACTIONS_PER_FACE} actions. Move or delete another action first.")
+            MessageBox.warning(self, "Action limit", f"Each side of the wheel holds {MAX_ACTIONS_PER_FACE} actions. Move or delete another action first.")
             return
         old = next((a for a in self._actions_cache if a.id == action_id), None)
         position = old.position if old and old.face == face else count
@@ -1112,7 +1140,7 @@ class MainWindow(QMainWindow):
             MessageBox.warning(self, "Connection test failed", message)
 
     def _update_date(self) -> bool:
-        text = datetime.now().strftime("%B %d, %Y")
+        text = f"{datetime.now():%A} {datetime.now().day} {datetime.now():%B}"
         changed = text != self.home_date.text()
         if changed:
             self.home_date.setText(text)
@@ -1128,7 +1156,7 @@ class MainWindow(QMainWindow):
         stats = self.store.stats()
         for k, widget in self.metric_labels.items():
             widget.setText(f"{stats[k]:,}")
-        self._load_recent_page(stats["total"])
+        self._load_recent()
         counts = self.store.daily_counts(7)  # timestamps only: nothing is decrypted for the chart
         today = datetime.now().astimezone().date()
         self.activity_chart.set_series([counts.get(today - timedelta(days=d), 0) for d in range(6, -1, -1)])
@@ -1138,32 +1166,23 @@ class MainWindow(QMainWindow):
         if self.pages.currentIndex() == 6:
             self.insights_panel.refresh()
 
-    def go_to_recent_page(self, page):
-        self._recent_page = max(0, int(page))
-        self._load_recent_page(self.store.history_count())
-        self.recent_scroll.verticalScrollBar().setValue(0)
+    def _recent_room(self) -> int:
+        return max(self.RECENT_MIN, min((self.height() - 340) // 54, self.RECENT_MAX))
 
-    def _load_recent_page(self, total):
-        """Show one numbered page of recent transformations, newest first."""
-        size = self.RECENT_PAGE_SIZE
-        page_count = max(1, -(-total // size))
-        # A delete or a clear can leave the current page past the end.
-        self._recent_page = min(self._recent_page, page_count - 1)
-        records = self.store.history_page(limit=size, offset=self._recent_page * size) if total else []
+    def _load_recent(self):
+        """The newest results. Everything older is one click away in History."""
+        self._recent_count = self._recent_room()
+        records = self.store.history_page(limit=self._recent_count)
         self._clear_layout(self.home_recent)
         for i, r in enumerate(records):
             if i:
                 self.home_recent.addWidget(divider())
-            entry = RecentEntry(r, f"{day_text(r['created_at'])}\n{clock_text(r['created_at'])}")
-            entry.setToolTip(time_text(r["created_at"]))
+            entry = RecentEntry(r)
             entry.opened.connect(lambda row=r: HistoryDialog(row, self).exec())
             entry.copied.connect(lambda row=r: QApplication.clipboard().setText(row["output_text"]))
             self.home_recent.addWidget(entry)
         self.home_empty.setVisible(not records)
-        self.recent_scroll.setVisible(bool(records))
-        first = self._recent_page * size + 1
-        self.recent_pager.set_state(self._recent_page, page_count, first, first + len(records) - 1, total)
-        self.recent_scroll.fit()
+        self.see_all.setVisible(bool(records))
 
     @staticmethod
     def _clear_layout(layout):
@@ -1246,19 +1265,17 @@ class MainWindow(QMainWindow):
         for record in records:
             card, v = surface(17)
             heading = QHBoxLayout()
-            heading.addWidget(label(record["action"], "h3", True))
+            heading.setSpacing(10)
+            heading.addWidget(IconView(action_tile(record["action"]), 26))
+            heading.addWidget(ElideLabel(record["action"], "h3"), 1)
             heading.addWidget(label(status_label(record["status"]), "chip"))
-            heading.addStretch()
             heading.addWidget(label(time_text(record["created_at"]), "muted"))
             v.addLayout(heading)
             excerpt = ReadableText(truncated(record["output_text"] or record["input_text"], 300))
             excerpt.setObjectName("body")
             v.addWidget(excerpt)
             footer = QHBoxLayout()
-            source = label(truncated(record["source_app"], 55), "muted", True)
-            source.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            footer.addWidget(source, 1)
-            footer.addStretch()
+            footer.addWidget(ElideLabel(record["source_app"], "muted"), 1)
             inspect = button("View", icon_name="arrow-up")
             inspect.clicked.connect(lambda checked=False, r=record: HistoryDialog(r, self).exec())
             footer.addWidget(inspect)
@@ -1268,7 +1285,9 @@ class MainWindow(QMainWindow):
             copy = button("Copy", icon_name="copy")
             copy.clicked.connect(lambda checked=False, r=record: QApplication.clipboard().setText(r["output_text"]))
             footer.addWidget(copy)
-            star = icon_button("star-filled" if record["is_favorite"] else "star", "Remove from favorites" if record["is_favorite"] else "Add to favorites")
+            star = icon_button("star", "Remove from favorites" if record["is_favorite"] else "Add to favorites")
+            if record["is_favorite"]:
+                star.setIcon(icon("star", "acc", "fill"))
             star.setCheckable(True)
             star.setChecked(bool(record["is_favorite"]))
             star.clicked.connect(lambda checked=False, r=record: self.toggle_favorite(r))

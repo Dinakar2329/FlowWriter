@@ -7,11 +7,29 @@ import sqlite3
 import threading
 from typing import Any
 from cryptography.fernet import Fernet, InvalidToken
-from .domain import Action, Provider, PRESETS, PROMPT_ACTION, make_id
+from .domain import Action, Provider, PROMPT_ACTION, RECOMMENDED_PROMPTS, make_id
 from .insights import InsightRecord
 
 SCHEMA_VERSION = 3
 PROMPT_SLOT = 3  # legacy built-in-3 (Improve)
+
+# The first built-in instructions. Never edit these: migrations compare saved actions with them
+# to tell an untouched default from one the user changed.
+LEGACY_PRESETS = [
+    ("Summarize", "Summarize the text concisely while preserving essential details."),
+    ("Rephrase", "Rephrase for clarity and natural flow while preserving meaning."),
+    ("Refine", "Polish wording, structure and style without changing the meaning."),
+    ("Improve", "Improve readability, structure and impact while remaining accurate."),
+    ("Professional", "Rewrite in a crisp, professional tone."),
+    ("Concise", "Make this shorter and more direct without losing key details."),
+    ("Fix Grammar", "Correct grammar, spelling and punctuation without changing tone."),
+    ("Bulletize", "Turn this into clear, useful bullet points."),
+    ("Friendly", "Rewrite with a warm, approachable tone."),
+    ("Expand", "Expand for clarity with useful detail, without inventing facts."),
+    ("Executive", "Write a high-level executive summary with key outcomes."),
+    ("Code / Tech", "Refine this technical explanation for accuracy and readability."),
+]
+
 
 class Store:
     def __init__(self, path: Path, cipher: Fernet | None) -> None:
@@ -69,7 +87,7 @@ class Store:
                     );
                 """)
                 self.conn.execute("PRAGMA user_version=1")
-                for i, (name, prompt) in enumerate(PRESETS):
+                for i, (name, prompt) in enumerate(LEGACY_PRESETS):
                     self.conn.execute(
                         "INSERT INTO actions (id, name, prompt, face, position) VALUES (?,?,?,?,?)",
                         (f"built-in-{i}", name, prompt, 0 if i < 6 else 1, i % 6),
@@ -89,7 +107,7 @@ class Store:
                     self.conn.execute(
                         "UPDATE actions SET id='built-in-prompt', name=?, prompt=? "
                         "WHERE id='built-in-3' AND name=? AND prompt=? AND face=0 AND position=?",
-                        (*PROMPT_ACTION, *PRESETS[PROMPT_SLOT], PROMPT_SLOT),
+                        (*PROMPT_ACTION, *LEGACY_PRESETS[PROMPT_SLOT], PROMPT_SLOT),
                     )
                 self.conn.execute("PRAGMA user_version=2")
         if version < 3:
@@ -105,11 +123,17 @@ class Store:
                 if prompt:
                     removed = self.conn.execute(
                         "DELETE FROM actions WHERE id='built-in-3' AND name=? AND prompt=? AND face=0 AND position=?",
-                        (*PRESETS[PROMPT_SLOT], PROMPT_SLOT),
+                        (*LEGACY_PRESETS[PROMPT_SLOT], PROMPT_SLOT),
                     ).rowcount
                     if removed:
                         self.conn.execute("UPDATE actions SET position=? WHERE id='built-in-prompt'", (PROMPT_SLOT,))
                 self.conn.execute("PRAGMA user_version=3")
+        with self.conn:
+            # Better wording for built-in actions. An instruction the user edited never matches.
+            for index, (_, prompt) in enumerate(LEGACY_PRESETS):
+                action_id = f"built-in-{index}"
+                self.conn.execute("UPDATE actions SET prompt=? WHERE id=? AND prompt=?",
+                                  (RECOMMENDED_PROMPTS[action_id], action_id, prompt))
 
     @staticmethod
     def now() -> str:

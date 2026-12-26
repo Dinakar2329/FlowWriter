@@ -24,7 +24,8 @@ class FakeClient:
         self.script = lambda on_delta, on_thinking, cancel: "Result text"
         self.calls = []
 
-    def generate(self, profile, key, instruction, text, on_delta=None, cancel=None, on_thinking=None):
+    def generate(self, profile, key, instruction, text, on_delta=None, cancel=None, on_thinking=None, vary=False):
+        self.vary = vary
         self.calls.append({"instruction": instruction, "text": text, "key": key, "profile": profile})
         return self.script(on_delta, on_thinking, cancel)
 
@@ -279,6 +280,16 @@ def test_replace_success_and_failure_paths(parts):
     assert store.recent()[0]["output_text"] == "Edited by me"
 
 
+def test_try_again_files_the_first_result_and_asks_for_another_wording(parts):
+    controller, client, _selection, store = parts
+    controller._run_from_selection("Polish", "Go.")
+    wait_until(lambda: controller.card._state == "result")
+    assert not client.vary
+    controller.card.again_btn.click()
+    wait_until(lambda: controller.card._state == "result" and len(statuses(store)) == 2)
+    assert client.vary and sorted(statuses(store)) == ["generated", "rejected"]
+
+
 def test_discard_and_copy_update_history(parts):
     controller, *_rest, store = parts
     controller._run_from_selection("Polish", "Go.")
@@ -343,7 +354,7 @@ def test_changing_shortcuts_applies_without_restart(parts):
     controller.dashboard.save_shortcuts()
     assert controller.shortcuts.drag == frozenset({"alt"})
     assert controller.shortcuts.hotkey == "Ctrl+Shift+K"
-    assert shortcuts.drag_label({"alt"}) in controller.dashboard.shortcut_hint.text()      # "Alt", or "Option" on a Mac
+    assert shortcuts.drag_label({"alt"}) in controller.dashboard.shortcut_status.text()      # "Alt", or "Option" on a Mac
     assert shortcuts.load(store) == controller.shortcuts
 
 
@@ -492,7 +503,7 @@ def test_a_shortcut_another_app_already_owns_is_explained_and_not_advertised(par
     dash.save_shortcuts()
     assert fake_hotkeys.registered[-1] == "Ctrl+Shift+K"
     assert "already used" not in dash.shortcut_status.text()
-    assert "Ctrl+Shift+K" in dash.shortcut_hint.text()
+    assert "Ctrl+Shift+K" in dash.shortcut_status.text() and dash.shortcut_hint.text() == ""
 
 
 def test_shortcut_edits_are_saved_without_pressing_save(parts):
@@ -506,3 +517,22 @@ def test_shortcut_edits_are_saved_without_pressing_save(parts):
     assert shortcuts.load(store).skip_special_windows is False
     dash.navigate(7)                                                        # filling the form saves nothing new
     assert shortcuts.load(store).drag == frozenset({"alt"})
+
+
+def test_a_long_wait_says_so_on_the_card_and_in_the_scratchpad(parts, monkeypatch):
+    controller, client, *_ = parts
+    release = threading.Event()
+    client.script = lambda on_delta, on_thinking, cancel: release.wait(5) and "Done"
+    controller._slow_timer.setInterval(30)
+    controller._run_from_selection("Polish", "Make it better.")
+    card = controller.card
+    wait_until(lambda: "may be loading" in card.status_label.text())
+    release.set()
+    wait_until(lambda: card._state == "result")
+    assert not controller._slow_timer.isActive()
+    release.clear()
+    controller._run_from_scratchpad("words", "Polish", "Make it better.")
+    wait_until(lambda: "may be loading" in controller.dashboard.scratch_state.text())
+    controller.cancel_current()
+    release.set()
+    assert not controller._slow_timer.isActive()

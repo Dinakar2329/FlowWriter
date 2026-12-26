@@ -2,8 +2,9 @@ import json
 import threading
 import httpx
 import pytest
-from flowwriter.domain import Provider, normalized_base_url, permits_key_transport
-from flowwriter.provider import ChatClient, ProviderError, RequestCancelled
+from flowwriter import provider
+from flowwriter.domain import Provider, REPHRASE_PROMPT, normalized_base_url, permits_key_transport
+from flowwriter.provider import ChatClient, ProviderError, RequestCancelled, _BoundaryFilter
 
 P = Provider("t", "Test", "http://localhost:11434/v1", "any-model", False)
 
@@ -94,3 +95,70 @@ def test_base_url_contract():
     for value in ("api.example/v1", "https://u:pass@api.example/v1", "https://api.example/v1/chat/completions"):
         with pytest.raises(ValueError):
             normalized_base_url(value)
+
+
+def _reply(text):
+    return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+
+
+def test_rephrase_sends_example_turns_and_no_boundary_to_echo():
+    seen = []
+    client = ChatClient(httpx.MockTransport(lambda r: seen.append(json.loads(r.content)) or _reply("Fixed.")))
+    client.generate(P, "", REPHRASE_PROMPT, "i has a question")
+    messages = seen[0]["messages"]
+    assert messages[0] == {"role": "system", "content": REPHRASE_PROMPT}
+    assert [m["role"] for m in messages[1:]] == ["user", "assistant"] * 5 + ["user"]
+    assert messages[-1]["content"].endswith("\ni has a question")
+    assert "source_text" not in json.dumps(messages)
+    assert seen[0]["temperature"] == provider.TEMPERATURE
+
+
+def test_an_edited_rephrase_instruction_is_sent_without_our_examples():
+    messages = ChatClient._body(REPHRASE_PROMPT + " Use British spelling.", "text", "m", False)["messages"]
+    assert [m["role"] for m in messages] == ["system", "user"]
+    assert "Use British spelling." in messages[1]["content"]
+
+
+def test_temperature_is_dropped_once_for_a_model_that_refuses_it():
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(400, json={"error": "unsupported"}) if "temperature" in seen[-1] else _reply("Done")
+
+    client = ChatClient(httpx.MockTransport(handler))
+    assert client.generate(P, "", "Refine", "text") == "Done"
+    assert client.generate(P, "", "Refine", "text") == "Done"
+    assert ["temperature" in body for body in seen] == [True, False, False]      # remembered, not asked again
+
+
+def test_an_unrelated_bad_request_is_still_reported_and_not_remembered():
+    seen = []
+    client = ChatClient(httpx.MockTransport(lambda r: seen.append(json.loads(r.content)) or httpx.Response(400)))
+    for _ in range(2):
+        with pytest.raises(ProviderError) as caught:
+            client.generate(P, "", "Refine", "text")
+        assert caught.value.code == "http_error"
+    assert ["temperature" in body for body in seen] == [True, False, True, False]
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ("<source_xkknskasd>\nHello there.\n</source_xkknskasd>", "Hello there."),
+    ("Hello there.\n</source_text_ab12", "Hello there."),
+    ("One\n<source_text_1>\nTwo", "One\nTwo"),
+    ("Use <source src='a.mp4'> and a < b", "Use <source src='a.mp4'> and a < b"),
+    ("Ends with <", "Ends with <"),
+])
+def test_echoed_boundaries_are_removed_however_the_reply_is_split(reply, expected):
+    for size in range(1, len(reply) + 1):
+        clean = _BoundaryFilter("plain text")
+        shown = [clean.feed(reply[i:i + size]) for i in range(0, len(reply), size)]
+        assert not any("source_" in piece for piece in shown)
+        assert ("".join(shown) + clean.flush()).strip() == expected
+    client = ChatClient(httpx.MockTransport(lambda _: _reply(reply)))
+    assert client.generate(P, "", "Refine", "plain text") == expected
+
+
+def test_a_boundary_lookalike_in_the_users_own_text_is_kept():
+    client = ChatClient(httpx.MockTransport(lambda _: _reply("Rename <source_id> today.")))
+    assert client.generate(P, "", "Refine", "rename <source_id> today") == "Rename <source_id> today."

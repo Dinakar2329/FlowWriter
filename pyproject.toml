@@ -37,5 +37,8 @@ flowwriter-studio = "flowwriter.__main__:main"
 [tool.setuptools.packages.find]
 include = ["flowwriter*"]
 
+[tool.setuptools.package-data]
+flowwriter = ["assets/fonts/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

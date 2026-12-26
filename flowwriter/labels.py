@@ -16,12 +16,12 @@ STATUS_LABELS = {
 }
 STATUS_ORDER = list(STATUS_LABELS)
 
-# Overview counters: stored key -> short caption shown next to the number.
+# Home counters: stored key -> caption shown next to the number.
 METRIC_CAPTIONS = {
-    "total": "transformations",
-    "applied": "replaced in source",
-    "copied": "copied to clipboard",
-    "rejected": "discarded",
+    "total": "Transformations",
+    "applied": "Replaced in source",
+    "copied": "Copied",
+    "rejected": "Discarded",
 }
 
 
@@ -57,9 +57,9 @@ def clock_text(iso: str) -> str:
 
 
 def when(iso: str, now: datetime | None = None) -> str:
-    """One format everywhere: 'Today 12:54 PM', 'Yesterday 9:05 AM', 'Nov 12 · 12:54 PM'."""
+    """One format everywhere: 'Today 12:54 PM', 'Yesterday 9:05 AM', 'Nov 12, 12:54 PM'."""
     day = day_text(iso, now)
     clock = clock_text(iso)
     if not clock:
         return iso
-    return f"{day} {clock}" if day in ("Today", "Yesterday") else f"{day} · {clock}"
+    return f"{day} {clock}" if day in ("Today", "Yesterday") else f"{day}, {clock}"

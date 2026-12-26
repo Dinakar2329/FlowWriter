@@ -1,46 +1,115 @@
-"""Radial (donut) action menu with two faces, inspired by the radial menu in Filee. Actions come from the database."""
+"""The action wheel: a two-sided ring of soft glass at the cursor. Actions come from the database.
+
+The glass is a blurred copy of the screen behind the wheel. It is taken once as the wheel opens, only
+the blurred copy is kept, and it is dropped when the wheel closes.
+"""
 from __future__ import annotations
+
 import math
+import sys
 import time
 from typing import NamedTuple
-from PySide6.QtCore import QPoint, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient
-from PySide6.QtWidgets import QWidget
 
-FONT_FAMILIES = ["Segoe UI Variable Text", "Segoe UI", "Inter", "Arial"]
+from PySide6.QtCore import QPoint, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QBrush, QColor, QConicalGradient, QCursor, QFontMetricsF, QGuiApplication, QImage, QLinearGradient,
+    QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QRadialGradient,
+)
+from PySide6.QtWidgets import QGraphicsBlurEffect, QGraphicsPixmapItem, QGraphicsScene, QWidget
+
+from .icons import action_icon_name, icon
+from .theme import theme
+from .windows import wait_for_frame
+
+IMAGE = QImage.Format_ARGB32_Premultiplied
+
 
 class ActionSlice(NamedTuple):
     label: str
     prompt: str
 
+
 FRONT_SLICES: list[ActionSlice] = [ActionSlice("Summarize", "Summarize the selected text.")]
 BACK_SLICES: list[ActionSlice] = [ActionSlice("Fix Grammar", "Correct the selected text.")]
 
-def ui_font(size: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
-    font = QFont()
-    font.setFamilies(FONT_FAMILIES)
-    font.setPointSizeF(size)
-    font.setWeight(weight)
-    return font
 
 def screen_bounds(point: QPoint) -> QRect:
     screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
     return screen.availableGeometry()
 
-def clamp_into(bounds: QRect, x: int, y: int, w: int, h: int, margin: int=8) -> QPoint:
-    min_x, max_x = bounds.left()+margin, bounds.right()-w+1-margin
-    min_y, max_y = bounds.top()+margin, bounds.bottom()-h+1-margin
-    return QPoint(max(min_x,min(x,max_x)), max(min_y,min(y,max_y)))
+
+def clamp_into(bounds: QRect, x: int, y: int, w: int, h: int, margin: int = 8) -> QPoint:
+    min_x, max_x = bounds.left() + margin, bounds.right() - w + 1 - margin
+    min_y, max_y = bounds.top() + margin, bounds.bottom() - h + 1 - margin
+    return QPoint(max(min_x, min(x, max_x)), max(min_y, min(y, max_y)))
+
+
+def grab_screen(area: QRect) -> QImage | None:
+    """The screen inside `area`, in physical pixels, or None where reading it is not possible.
+
+    macOS is skipped: reading the screen there needs the Screen Recording permission.
+    """
+    screen = QGuiApplication.screenAt(area.center()) or QGuiApplication.primaryScreen()
+    if sys.platform == "darwin" or QGuiApplication.platformName() == "offscreen" or screen is None:
+        return None
+    corner = area.topLeft() - screen.geometry().topLeft()
+    image = screen.grabWindow(0, corner.x(), corner.y(), area.width(), area.height()).toImage()
+    if image.isNull():
+        return None
+    image.setDevicePixelRatio(1)
+    return image.convertToFormat(IMAGE)
+
+
+def blurred(image: QImage, radius: float) -> QImage:
+    """A soft blur. It works on a small copy, so it stays quick at any screen scale."""
+    shrink, pad = max(1, int(radius // 3)), int(radius * 2)
+    width, height = image.width(), image.height()
+    padded = QImage(width + 2 * pad, height + 2 * pad, IMAGE)
+    painter = QPainter(padded)
+    painter.drawImage(padded.rect(), image)         # stretched edges, so the border does not darken
+    painter.drawImage(pad, pad, image)
+    painter.end()
+    small = padded.scaled(padded.width() // shrink, padded.height() // shrink, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    scene, item, effect = QGraphicsScene(), QGraphicsPixmapItem(QPixmap.fromImage(small)), QGraphicsBlurEffect()
+    effect.setBlurRadius(radius * 1.6 / shrink)
+    effect.setBlurHints(QGraphicsBlurEffect.QualityHint)
+    item.setGraphicsEffect(effect)
+    scene.addItem(item)
+    soft = QImage(small.size(), IMAGE)
+    soft.fill(0)
+    painter = QPainter(soft)
+    scene.render(painter, QRectF(soft.rect()), QRectF(small.rect()))
+    painter.end()
+    return soft.scaled(padded.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation).copy(pad, pad, width, height)
+
+
+def ring(center: QPointF, *radii: float) -> QPainterPath:
+    path = QPainterPath()
+    path.setFillRule(Qt.OddEvenFill)
+    for radius in radii:
+        path.addEllipse(center, radius, radius)
+    return path
+
+
+def luminance(color: QColor) -> float:
+    def linear(value):
+        return value / 12.92 if value <= .03928 else ((value + .055) / 1.055) ** 2.4
+    return .2126 * linear(color.redF()) + .7152 * linear(color.greenF()) + .0722 * linear(color.blueF())
+
 
 class RadialMenuWindow(QWidget):
     action_selected = Signal(str, str)  # label, prompt
     custom_prompt_requested = Signal()
 
-    SIZE = 300
-    OUTER = 135
-    INNER = 50
-    GAP_DEG = 2.5
-    DISMISS_DISTANCE = OUTER + 90  # cursor wandering this far from the ring closes it
+    SIZE = 340
+    OUTER = 146         # edge of the glass
+    HOLE = 51           # inner edge of the ring
+    INNER = 47          # edge of the middle button
+    BLUR = 17
+    LABEL_WIDTH = 92
+    MAX_NAMED = 8       # with more tools on a side, the slices show icons and the middle shows the name
+    # The wheel is pushed back inside the screen near a corner, so the cursor can start this far out.
+    DISMISS_DISTANCE = int(SIZE / 2 * math.sqrt(2)) + 60
     HUB, NONE = -2, -1
 
     def __init__(self) -> None:
@@ -49,6 +118,7 @@ class RadialMenuWindow(QWidget):
             Qt.FramelessWindowHint
             | Qt.WindowStaysOnTopHint
             | Qt.Tool
+            | Qt.NoDropShadowWindowHint
             | Qt.WindowDoesNotAcceptFocus  # never steal focus from the target app
         )
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -60,6 +130,8 @@ class RadialMenuWindow(QWidget):
         self.hovered_index = self.NONE
         self._last_flip = 0.0
         self._center_global = QPoint()
+        self._labels: dict = {}
+        self._body: QImage | None = None      # the blurred screen, only while the wheel is open
 
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade.setDuration(120)
@@ -84,9 +156,49 @@ class RadialMenuWindow(QWidget):
         """Degrees (clockwise from 3 o'clock) where slice 0 begins: centers it at 12 o'clock."""
         return -90.0 - step / 2
 
+    # -- glass -------------------------------------------------------------------
+    def set_backdrop(self, screen: QImage | None) -> None:
+        """Turn the screen behind the wheel (physical pixels) into glass, and pick readable lettering for it."""
+        if screen is None:
+            screen = QImage(self.SIZE, self.SIZE, IMAGE)
+            screen.fill(theme.color("win"))
+        scale = screen.width() / self.SIZE
+        center = QPointF(screen.width() / 2, screen.height() / 2)
+        soft = blurred(screen, self.BLUR * scale)
+
+        # Look at the colours under the lettering. Choose white or dark text, then add only as much tint as it needs.
+        spots = [(r * math.cos(math.radians(a)), r * math.sin(math.radians(a))) for a in range(0, 360, 5) for r in (88, 103, 118)]
+        spots += [(x, y) for x in range(-34, 35, 8) for y in (-14, 2)]
+        under = [soft.pixelColor(int(center.x() + x * scale), int(center.y() + y * scale)) for x, y in spots]
+        self.light_text = sum(map(luminance, under)) / len(under) < .38
+        self.ink = QColor("#FFFFFF" if self.light_text else "#12161D")
+        base = (.10, .12, .17) if self.light_text else (1.0, 1.0, 1.0)
+        text, tint = luminance(self.ink), .20 if self.light_text else .42
+        while True:
+            self.contrast = 99.0
+            for color in under:
+                behind = luminance(QColor.fromRgbF(*(v * (1 - tint) + tint * b for v, b in
+                                                    zip((color.redF(), color.greenF(), color.blueF()), base))))
+                self.contrast = min(self.contrast, (max(text, behind) + .05) / (min(text, behind) + .05))
+            if self.contrast >= 5.5 or tint >= .8:
+                break
+            tint += .02
+        # Draw the glass once here, so that moving over the slices only has to redraw what is on top.
+        body = QImage(screen.size(), IMAGE)
+        body.fill(0)
+        body.setDevicePixelRatio(scale)
+        soft.setDevicePixelRatio(scale)
+        painter = QPainter(body)
+        painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        self._paint_glass(painter, QPointF(self.SIZE / 2, self.SIZE / 2), soft, QColor.fromRgbF(*base, tint))
+        painter.end()
+        self._body = body
+
     # -- lifecycle -----------------------------------------------------------
     def pop_at_cursor(self) -> None:
         pos = QCursor.pos()
+        if self.isVisible():
+            self.hide()
         self.is_back_face = False
         self.hovered_index = self.NONE
 
@@ -98,6 +210,8 @@ class RadialMenuWindow(QWidget):
             self.SIZE,
             margin=0,
         )
+        wait_for_frame()        # let a card that was just hidden leave the screen before looking at it
+        self.set_backdrop(grab_screen(QRect(top_left, self.size())))
         self.move(top_left)
         self._center_global = top_left + QPoint(self.SIZE // 2, self.SIZE // 2)
 
@@ -115,6 +229,7 @@ class RadialMenuWindow(QWidget):
 
     def hideEvent(self, event) -> None:
         self._watch.stop()
+        self._body = None
         super().hideEvent(event)
 
     def _dismiss_if_cursor_far(self) -> None:
@@ -127,13 +242,13 @@ class RadialMenuWindow(QWidget):
         dx = pos.x() - self.width() / 2
         dy = pos.y() - self.height() / 2
         dist = math.hypot(dx, dy)
-        if dist < self.INNER:
+        if dist < (self.INNER + self.HOLE) / 2:
             return self.HUB
         if dist > self.OUTER:
             return self.NONE
         step = 360.0 / len(self.active_slices)
         angle = (math.degrees(math.atan2(dy, dx)) - self._start_offset(step)) % 360.0
-        return int(angle // step)
+        return min(int(angle // step), len(self.active_slices) - 1)
 
     def _set_hover(self, index: int) -> None:
         if index != self.hovered_index:
@@ -169,80 +284,166 @@ class RadialMenuWindow(QWidget):
             action = self.active_slices[index]
             self.action_selected.emit(action.label, action.prompt)
 
+    # -- geometry ----------------------------------------------------------------
+    def _anchor(self, index: int) -> QPointF:
+        """The middle of a slice, measured from the middle of the wheel."""
+        step = 360 / len(self.active_slices)
+        angle, radius = math.radians(self._start_offset(step) + (index + .5) * step), (self.HOLE + self.OUTER) / 2 + 2
+        return QPointF(radius * math.cos(angle), radius * math.sin(angle))
+
+    def label_rect(self, index: int) -> QRectF:
+        """The widest box for a slice's name that stays inside the slice, centred under its icon."""
+        count, step, at = len(self.active_slices), 360 / len(self.active_slices), self._anchor(index)
+        middle = self._start_offset(step) + (index + .5) * step
+
+        def inside(x, y):
+            radius = math.hypot(x, y)
+            if not self.HOLE + 5 <= radius <= self.OUTER - 4:
+                return False
+            away = abs((math.degrees(math.atan2(y, x)) - middle + 180) % 360 - 180)
+            return count == 1 or away < step / 2 and radius * math.sin(math.radians(min(step / 2 - away, 90))) >= 3
+
+        half = 0
+        while half < self.LABEL_WIDTH / 2 and all(
+                inside(at.x() + side * (half + 1), at.y() + y) for side in (-1, 1) for y in (6, 17)):
+            half += 1
+        return QRectF(at.x() - half, at.y() + 3, half * 2, 18)
+
+    def shown_label(self, index: int) -> tuple[str, float]:
+        """The text and size (pixels) for a slice's name. A long name is made smaller, then shortened with '…'."""
+        name = " ".join(self.active_slices[index].label.split())
+        if len(self.active_slices) > self.MAX_NAMED:
+            return "", 11.5
+        key = (name, index, len(self.active_slices), theme.choice["font"])
+        if key not in self._labels:
+            room = self.label_rect(index).width()
+            for size in (11.5, 10.75, 10):
+                metrics = QFontMetricsF(theme.font(size, 600))
+                if metrics.horizontalAdvance(name) <= room:
+                    break
+            self._labels[key] = (metrics.elidedText(name, Qt.ElideRight, room), size)
+        return self._labels[key]
+
+    def wedge(self, center: QPointF, start: float, step: float, margin=5, corner=11) -> QPainterPath:
+        """The hovered slice: the same curve as the wheel, an even margin on all sides, rounded corners."""
+        if step >= 360:
+            return ring(center, self.OUTER - margin, self.HOLE + margin)
+        if step < 24:
+            margin, corner = 3, 5
+        inset = margin + corner
+        outer, inner, side = self.OUTER - inset, self.HOLE + inset, corner + margin / 2
+        far, near = (min(math.degrees(math.asin(side / r)), step / 2 - .2) for r in (outer, inner))
+        big = QRectF(center.x() - outer, center.y() - outer, 2 * outer, 2 * outer)
+        small = QRectF(center.x() - inner, center.y() - inner, 2 * inner, 2 * inner)
+        path = QPainterPath()
+        path.arcMoveTo(big, -(start + far))
+        path.arcTo(big, -(start + far), -(step - 2 * far))
+        path.arcTo(small, -(start + step - near), step - 2 * near)
+        path.closeSubpath()
+        stroker = QPainterPathStroker()
+        stroker.setWidth(2 * corner)
+        stroker.setJoinStyle(Qt.RoundJoin)
+        stroker.setCapStyle(Qt.RoundCap)
+        return stroker.createStroke(path).united(path).simplified()
+
     # -- painting ----------------------------------------------------------------
+    def _paint_rim(self, painter, center, radius, width, strength) -> None:
+        light = QConicalGradient(center, 128)
+        for at, alpha in ((0, 250), (.09, 120), (.2, 28), (.33, 20), (.44, 120), (.5, 215), (.56, 120),
+                          (.68, 20), (.8, 28), (.91, 120), (1, 250)):
+            light.setColorAt(at, QColor(255, 255, 255, int(alpha * strength)))
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QBrush(light), width))
+        painter.drawEllipse(center, radius - width / 2, radius - width / 2)
+        painter.setPen(QPen(QColor(10, 16, 30, 38), .8))
+        painter.drawEllipse(center, radius + .4, radius + .4)
+
+    def _paint_glass(self, painter, center, soft, tint) -> None:
+        area, reach = QRectF(self.rect()), self.OUTER + 16
+        edge = self.OUTER / reach
+        shadow = QRadialGradient(center + QPointF(0, 5), reach)
+        for at, alpha in ((0, 0), (edge - .12, 0), (edge, 38), (1, 0)):
+            shadow.setColorAt(at, QColor(8, 14, 30, alpha))
+        outside = QPainterPath()
+        outside.addRect(area)
+        painter.save()
+        painter.setClipPath(outside.subtracted(ring(center, self.OUTER)))
+        painter.fillRect(area, shadow)
+        painter.restore()
+
+        painter.save()
+        painter.setClipPath(ring(center, self.OUTER))
+        painter.drawImage(0, 0, soft)
+        painter.setClipPath(ring(center, self.OUTER, self.HOLE).united(ring(center, self.INNER)))
+        painter.fillRect(area, tint)
+        top = center.y() - self.OUTER
+        lip = QLinearGradient(0, top, 0, top + self.OUTER * .7)     # light falling on the upper edge
+        lip.setColorAt(0, QColor(255, 255, 255, 26))
+        lip.setColorAt(1, QColor(255, 255, 255, 0))
+        painter.fillRect(area, lip)
+        painter.restore()
+        painter.setPen(Qt.NoPen)
+        for radius, band, shape in ((self.OUTER, 13, ring(center, self.OUTER, self.HOLE)),
+                                    (self.INNER, 9, ring(center, self.INNER))):
+            glow = QRadialGradient(center, radius)                  # a faint inner glow gives the glass thickness
+            glow.setColorAt(1 - band / radius, QColor(255, 255, 255, 0))
+            glow.setColorAt(1, QColor(255, 255, 255, 16))
+            painter.setBrush(glow)
+            painter.drawPath(shape)
+
     def paintEvent(self, _event) -> None:
+        if self._body is None:
+            self.set_backdrop(None)
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        center, white, light = QPointF(self.width() / 2, self.height() / 2), QColor(255, 255, 255), self.light_text
+        painter.drawImage(0, 0, self._body)
 
-        cx, cy = self.width() / 2, self.height() / 2
-        center = QPointF(cx, cy)
         slices = self.active_slices
-        step = 360.0 / len(slices)
-        offset = self._start_offset(step)
+        step = 360 / len(slices)
+        hovered = self.hovered_index if 0 <= self.hovered_index < len(slices) else None
+        if hovered is not None:                                     # a clear lift, no colour
+            shape = self.wedge(center, self._start_offset(step) + hovered * step, step)
+            fill = QRadialGradient(center, self.OUTER)
+            fill.setColorAt(self.HOLE / self.OUTER, QColor(255, 255, 255, 26 if light else 105))
+            fill.setColorAt(1, QColor(255, 255, 255, 40 if light else 150))
+            painter.setBrush(fill)
+            painter.setPen(QPen(QColor(255, 255, 255, 58) if light else QColor(18, 22, 29, 26), 1))
+            painter.drawPath(shape)
+        for index, action in enumerate(slices):
+            at = center + self._anchor(index)
+            text, size = self.shown_label(index)
+            icon(action_icon_name(action.label), self.ink.name()).paint(
+                painter, QRect(round(at.x() - 10), round(at.y() - (20 if text else 10)), 20, 20))
+            painter.setPen(self.ink)
+            painter.setFont(theme.font(size, 600))
+            painter.drawText(self.label_rect(index).translated(center).adjusted(-2, 0, 2, 0), Qt.AlignCenter | Qt.TextSingleLine, text)
 
-        # Soft shadow ring so the menu lifts off any background
-        halo_r = self.OUTER + 14
-        halo = QRadialGradient(center, halo_r)
-        halo.setColorAt(0.0, QColor(0, 0, 0, 0))
-        halo.setColorAt(0.84, QColor(0, 0, 0, 0))
-        halo.setColorAt(0.91, QColor(0, 0, 0, 70))
-        halo.setColorAt(1.0, QColor(0, 0, 0, 0))
+        self._paint_rim(painter, center, self.OUTER, 1.1, .62)
+        self._paint_rim(painter, center, self.INNER, 1.0, .7)
+        painter.setPen(QPen(QColor(255, 255, 255, 46) if light else QColor(18, 22, 29, 24), 1))
+        painter.drawEllipse(center, self.HOLE, self.HOLE)
+        white.setAlpha((18 if light else 95) + (0 if self.hovered_index != self.HUB else 30 if light else 120))
         painter.setPen(Qt.NoPen)
-        painter.setBrush(halo)
-        painter.drawEllipse(center, halo_r, halo_r)
+        painter.setBrush(white)
+        painter.drawEllipse(center, self.INNER - 1, self.INNER - 1)
+        self._paint_hub(painter, center, hovered)
 
-        outer_rect = QRectF(cx - self.OUTER, cy - self.OUTER, self.OUTER * 2, self.OUTER * 2)
-        inner_rect = QRectF(cx - self.INNER, cy - self.INNER, self.INNER * 2, self.INNER * 2)
-        text_radius = (self.INNER + self.OUTER) / 2
-
-        for i, action in enumerate(slices):
-            start = offset + i * step + self.GAP_DEG / 2
-            sweep = step - self.GAP_DEG
-
-            path = QPainterPath()
-            path.arcMoveTo(outer_rect, -start)
-            path.arcTo(outer_rect, -start, -sweep)
-            path.arcTo(inner_rect, -(start + sweep), sweep)
-            path.closeSubpath()
-
-            hovered = i == self.hovered_index
-            if hovered:
-                painter.setBrush(QColor(255, 180, 77, 255))
-                painter.setPen(Qt.NoPen)
-            else:
-                painter.setBrush(QColor(37, 39, 32, 242))
-                painter.setPen(QPen(QColor(255, 255, 255, 22), 1))
-            painter.drawPath(path)
-
-            mid = math.radians(offset + i * step + step / 2)
-            tx = cx + text_radius * math.cos(mid)
-            ty = cy + text_radius * math.sin(mid)
-            painter.setPen(QColor(40, 36, 29) if hovered else QColor(243, 240, 230))
-            painter.setFont(ui_font(9, QFont.Weight.DemiBold))
-            painter.drawText(
-                QRectF(tx - 42, ty - 14, 84, 28), Qt.AlignCenter | Qt.TextWordWrap, action.label
-            )
-
-        # Center hub: custom prompt + face indicator
-        hub_hovered = self.hovered_index == self.HUB
-        fg = QColor(40, 36, 29) if hub_hovered else QColor(243, 240, 230)
-        muted = QColor(40, 36, 29, 180) if hub_hovered else QColor(200, 204, 186, 200)
-
-        painter.setBrush(QColor(255, 180, 77, 255) if hub_hovered else QColor(45, 48, 39, 250))
-        painter.setPen(QPen(QColor(255, 255, 255, 30), 1))
-        painter.drawEllipse(center, self.INNER - 4, self.INNER - 4)
-
-        painter.setPen(fg)
-        painter.setFont(ui_font(10, QFont.Weight.DemiBold))
-        painter.drawText(QRectF(cx - 30, cy - 24, 60, 18), Qt.AlignCenter, "Custom")
-
+    def _paint_hub(self, painter, center, hovered) -> None:
+        painter.setPen(self.ink)
+        name = " ".join(self.active_slices[hovered].label.split()) if hovered is not None else ""
+        if name and self.shown_label(hovered)[0] != name:
+            # The name did not fit on its slice, so show it in full in the middle.
+            room = QRectF(center.x() - 36, center.y() - 26, 72, 52)
+            flags = Qt.AlignCenter | Qt.TextWrapAnywhere if max(map(len, name.split())) > 11 else Qt.AlignCenter | Qt.TextWordWrap
+            painter.setFont(theme.font(10.5, 600))
+            painter.drawText(room, flags, name if len(name) <= 40 else name[:39] + "…")
+            return
+        painter.setFont(theme.font(13, 600))
+        painter.drawText(QRectF(center.x() - 40, center.y() - 17, 80, 18), Qt.AlignCenter, "Custom")
         painter.setPen(Qt.NoPen)
-        for dot_x, active in ((cx - 5, not self.is_back_face), (cx + 5, self.is_back_face)):
-            painter.setBrush(fg if active else muted)
-            painter.drawEllipse(QPointF(dot_x, cy + 5), 2.2, 2.2)
-
-        painter.setPen(muted)
-        painter.setFont(ui_font(7))
-        painter.drawText(QRectF(cx - 34, cy + 12, 68, 14), Qt.AlignCenter, "scroll to flip")
-
-
+        for dx, active in ((-5, not self.is_back_face), (5, self.is_back_face)):    # which side is showing
+            dot = QColor(self.ink)
+            dot.setAlpha(255 if active else 110)
+            painter.setBrush(dot)
+            painter.drawEllipse(center + QPointF(dx, 12), 2.4, 2.4)

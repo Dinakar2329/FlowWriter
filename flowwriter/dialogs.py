@@ -1,24 +1,23 @@
-"""Consistent light dialogs, including on desktops using a dark system theme."""
+"""Dialogs in the app's own theme, whatever theme the desktop uses."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from .icons import app_icon
-from .styles import APP_STYLESHEET, light_palette
+from .theme import theme
 
 
 def _style_dialog(dialog):
-    dialog.setStyleSheet(APP_STYLESHEET)
-    dialog.setPalette(light_palette())
+    dialog.setPalette(theme.palette())
     dialog.setWindowIcon(app_icon())
 
 
 def _style_caption(dialog):
     if QApplication.platformName() == "windows":
         from .windows import apply_titlebar
-        apply_titlebar(int(dialog.winId()))
+        apply_titlebar(int(dialog.winId()), theme.dark, theme.hex("win"), theme.hex("ink"), theme.hex("line"))
 
 
-class LightDialog(QDialog):
+class ThemedDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         _style_dialog(self)

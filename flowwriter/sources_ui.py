@@ -3,17 +3,17 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from PySide6.QtCore import Qt, QPropertyAnimation, QEasingCurve, QRectF, QSize
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import Qt, QPropertyAnimation, QEasingCurve, QRectF
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QStackedWidget, QProgressBar,
-    QGraphicsOpacityEffect, QLabel,
+    QGraphicsOpacityEffect,
 )
 
-from .dashboard_widgets import label, button, divider
+from .dashboard_widgets import ElideLabel, IconView, label, button, divider
 from .icons import icon
+from .theme import theme
 
-ACCENT = "#216D68"
 FADE_MS = 220
 
 
@@ -86,7 +86,7 @@ class MiniBars(QWidget):
             height = min(height, self.height())
             x = i * slot + (slot - width) / 2
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(ACCENT if n else "#DCE4E3"))
+            painter.setBrush(theme.color("acc" if n else "key"))
             painter.drawRoundedRect(QRectF(x, self.height() - height, width, height), 3, 3)
 
 
@@ -105,14 +105,9 @@ class AppRow(QPushButton):
         outer.setSpacing(8)
         head = QHBoxLayout()
         head.setSpacing(10)
-        title = label(name if len(name) <= 36 else name[:35] + "…")
-        title.setToolTip(name)
-        head.addWidget(title, 1)
-        head.addWidget(label(f"{count:,} · {share:.0%}", "muted"))
-        chevron = QLabel()
-        chevron.setPixmap(icon("chevron", "#8A8A8A").pixmap(QSize(16, 16)))
-        chevron.setFixedSize(16, 16)
-        head.addWidget(chevron)
+        head.addWidget(ElideLabel(name), 1)
+        head.addWidget(label(f"{count:,} ({share:.0%})", "muted"))
+        head.addWidget(IconView(icon("chevron", "mut"), 16))
         outer.addLayout(head)
         outer.addWidget(bar(count, total, name))
         for child in self.findChildren(QWidget):
@@ -192,18 +187,16 @@ class SourcesCard(QStackedWidget):
         top.addWidget(back)
         top.addStretch()
         self.detail_body.addLayout(top)
-        title = label(app.name, "h2")
-        title.setToolTip(app.name)
-        self.detail_body.addWidget(title)
+        self.detail_body.addWidget(ElideLabel(app.name, "h2"))
         last = day_phrase(app.last_day, today)
         last = last.lower() if last in ("Today", "Yesterday") else last
         self.detail_body.addWidget(label(
-            f"Last used {last} · {len(app.days)} active day{'s' if len(app.days) != 1 else ''}", "muted", True))
+            f"Last used {last}, {len(app.days)} active day{'s' if len(app.days) != 1 else ''}", "muted", True))
 
         tiles = QHBoxLayout()
         tiles.setSpacing(10)
-        for value, caption in ((f"{app.count:,}", "TRANSFORMATIONS"), (f"{app.words:,}", "WORDS"),
-                               (f"{app.used_percent:.0f}%", "RESULTS USED")):
+        for value, caption in ((f"{app.count:,}", "Transformations"), (f"{app.words:,}", "Words"),
+                               (f"{app.used_percent:.0f}%", "Results used")):
             tile = QWidget()
             tile.setObjectName("miniTile")
             inner = QVBoxLayout(tile)
@@ -235,9 +228,7 @@ class SourcesCard(QStackedWidget):
         self.detail_body.addWidget(label(heading, "fieldLabel"))
         for name, count in items:
             line = QHBoxLayout()
-            text = label(name if len(name) <= 44 else name[:43] + "…")
-            text.setToolTip(name)
-            line.addWidget(text, 1)
+            line.addWidget(ElideLabel(name), 1)
             line.addWidget(label(f"{count:,}", "muted"))
             self.detail_body.addLayout(line)
             self.detail_body.addWidget(bar(count, total, f"{name}: {count} of {total}"))

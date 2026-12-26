@@ -1,7 +1,7 @@
 """Small provider-agnostic OpenAI Chat Completions transport.
 
-No provider name or model vocabulary is assumed. Extra fields are deliberately
-omitted for broad compatibility with local OpenAI-compatible endpoints.
+No provider name or model vocabulary is assumed. The only optional field is
+temperature, and it is dropped for an endpoint that refuses it.
 
 Limits protect the app from a slow, broken or hostile endpoint: a total time
 limit, a cap on how much text a reply may contain, and a cap on input size.
@@ -10,21 +10,24 @@ from __future__ import annotations
 from contextlib import contextmanager
 from functools import lru_cache
 import json
+import re
 import socket
 import secrets
 import threading
 import time
 from typing import Callable, Iterator
 import httpx
-from .domain import Provider, SYSTEM_RULE, normalized_base_url, permits_key_transport
+from .domain import Provider, SYSTEM_RULE, WORKED_EXAMPLES, normalized_base_url, permits_key_transport
 
 MAX_INPUT_CHARS = 50_000        # selected text sent to the model
 MAX_OUTPUT_CHARS = 1_000_000    # visible reply text
 MAX_BODY_BYTES = 8_000_000      # raw bytes read from one reply (stream or not)
 MAX_LINE_BYTES = 1_000_000      # one server-sent-event line
-TOTAL_SECONDS = 300             # whole request, however slowly it trickles in
+FIRST_REPLY_SECONDS = 420       # wait for the reply to begin; a large local model can take minutes to load
+TOTAL_SECONDS = 300             # whole reply once it has begun, however slowly it trickles in
 IDLE_SECONDS = 120              # silence between two pieces of the reply
-KEEP_ALIVE_TIMEOUT_SECONDS = 60
+TEMPERATURE = 0.1               # low, so small models stay close to the text and do not echo the boundary
+VARIED_TEMPERATURE = 0.4        # for "Try again"; at 0.7 the test model changed who a sentence was about
 
 
 @lru_cache(maxsize=1)
@@ -33,9 +36,10 @@ def _tls_context():
 
 
 class ProviderError(Exception):
-    def __init__(self, message: str, code: str = "provider_error") -> None:
+    def __init__(self, message: str, code: str = "provider_error", status: int = 0) -> None:
         super().__init__(message)
         self.code = code
+        self.status = status  # HTTP status, when the server answered with an error
 
 
 class RequestCancelled(ProviderError):
@@ -84,6 +88,41 @@ class _ThinkFilter:
         return out
 
 
+class _BoundaryFilter:
+    """Remove copies of the <source_text_...> boundary that small models echo, often misspelled.
+
+    Only a possible unfinished boundary at the very end is held back, so words still show at once.
+    """
+    TAG = re.compile(r"<source_[^<>\n]{0,60}>\n?|</source_[^<>\n]{0,60}>")
+    UNFINISHED = re.compile(r"</?source_[^<>\n]{0,60}\Z")
+
+    def __init__(self, source: str) -> None:
+        self.active = not self.TAG.search(source)  # the user's own text uses such a tag: leave it
+        self.buf = ""
+        self.skip_newline = False
+
+    def feed(self, text: str) -> str:
+        if not self.active:
+            return text
+        self.buf += text
+        if self.skip_newline and self.buf:
+            self.buf = self.buf.removeprefix("\n")
+            self.skip_newline = False
+        for match in self.TAG.finditer(self.buf):
+            self.skip_newline = match.end() == len(self.buf) and match[0][1] != "/" and match[0][-1] == ">"
+        self.buf = self.TAG.sub("", self.buf)
+        start = self.buf.rfind("<")
+        tail = self.buf[start:] if start >= 0 else ""
+        if not tail or not ("<source_".startswith(tail) or "</source_".startswith(tail) or self.UNFINISHED.match(tail)):
+            start = len(self.buf)
+        out, self.buf = self.buf[:start], self.buf[start:]
+        return out
+
+    def flush(self) -> str:
+        out, self.buf = self.UNFINISHED.sub("", self.buf), ""
+        return out
+
+
 def _wake_blocked_reads(client) -> None:
     """Make a read that is waiting on the network stop now.
 
@@ -104,6 +143,7 @@ def _wake_blocked_reads(client) -> None:
 class ChatClient:
     def __init__(self, transport: httpx.BaseTransport | None = None):
         self.transport = transport
+        self._no_temperature: set[tuple[str, str]] = set()  # (base URL, model) that refused the field
 
     def _config(self, profile: Provider, key: str):
         base = normalized_base_url(profile.base_url)
@@ -129,6 +169,16 @@ class ChatClient:
             raise ProviderError(
                 f"The selected text is too long ({len(selected_text):,} characters). "
                 f"Select at most {MAX_INPUT_CHARS:,} characters.", "too_long")
+        examples = WORKED_EXAMPLES.get(instruction.strip())
+        if examples:
+            # The instruction is the system message and the text is alone in its own turn, as in
+            # every example before it, so there is no boundary for the model to repeat.
+            messages = [{"role": "system", "content": instruction.strip()}]
+            for before, after in examples.pairs:
+                messages += [{"role": "user", "content": examples.lead + before},
+                             {"role": "assistant", "content": after}]
+            messages.append({"role": "user", "content": examples.lead + selected_text})
+            return {"model": model, "messages": messages, "stream": bool(stream), "temperature": TEMPERATURE}
         # A random boundary per request: the selected text cannot contain a closing
         # tag it has no way of knowing, so it cannot end the data block early.
         tag = "source_text_" + secrets.token_hex(8)
@@ -145,6 +195,7 @@ class ChatClient:
                 )},
             ],
             "stream": bool(stream),
+            "temperature": TEMPERATURE,
         }
 
     @staticmethod
@@ -174,17 +225,17 @@ class ChatClient:
             return ProviderError("Endpoint or model not found (HTTP 404). Check the base URL and model ID.", "not_found")
         if code == 429:
             return ProviderError("The server is rate-limiting requests (HTTP 429).", "rate_limited")
-        return ProviderError(f"Model server returned HTTP {code}.", "http_error")
+        return ProviderError(f"Model server returned HTTP {code}.", "http_error", code)
 
     @staticmethod
     def _too_long() -> ProviderError:
         return ProviderError("The model reply is too large and was stopped.", "too_long")
 
     @staticmethod
-    def _lines(response: httpx.Response):
+    def _lines(chunks: Iterator[bytes]):
         """Yield server-sent-event lines as they arrive, with a size limit on the reply."""
         pending, total = b"", 0
-        for chunk in response.iter_bytes():
+        for chunk in chunks:
             total += len(chunk)
             if total > MAX_BODY_BYTES:
                 raise ChatClient._too_long()
@@ -201,19 +252,19 @@ class ChatClient:
             yield pending.decode("utf-8", "replace").rstrip("\r")
 
     @staticmethod
-    def _body_bytes(response: httpx.Response) -> bytes:
+    def _body_bytes(chunks: Iterator[bytes]) -> bytes:
         parts, total = [], 0
-        for chunk in response.iter_bytes():
+        for chunk in chunks:
             total += len(chunk)
             if total > MAX_BODY_BYTES:
                 raise ChatClient._too_long()
             parts.append(chunk)
         return b"".join(parts)
 
-    def _read_stream(self, response, on_delta, on_thinking) -> str:
+    def _read_stream(self, chunks, source, on_delta, on_thinking) -> str:
         """Read an event stream, showing text (and a thinking signal) as it arrives."""
-        gate, text = _ThinkFilter(), ""
-        for line in self._lines(response):
+        gate, clean, text = _ThinkFilter(), _BoundaryFilter(source), ""
+        for line in self._lines(chunks):
             if not line.startswith("data:"):
                 continue
             data = line[5:].strip()
@@ -235,7 +286,7 @@ class ChatClient:
             # with an empty "content". Without a signal the app looks frozen.
             if on_thinking and (delta.get("reasoning") or delta.get("reasoning_content") or delta.get("thinking")):
                 on_thinking()
-            shown = gate.feed(self._piece(delta.get("content", "")))
+            shown = clean.feed(gate.feed(self._piece(delta.get("content", ""))))
             if gate.thinking and on_thinking:
                 on_thinking()
             if shown:
@@ -244,7 +295,7 @@ class ChatClient:
                     raise self._too_long()
                 if on_delta:
                     on_delta(text)
-        tail = gate.flush()
+        tail = clean.feed(gate.flush()) + clean.flush()
         if tail:
             text += tail
             if on_delta:
@@ -259,15 +310,35 @@ class ChatClient:
         on_delta: Callable[[str], None] | None = None,
         cancel: threading.Event | None = None,
         on_thinking: Callable[[], None] | None = None,
+        vary: bool = False,
     ) -> str:
+        """`vary` asks for a different wording: at the normal low temperature a second try is nearly the same."""
         payload = self._body(instruction, selected_text, profile.model, profile.stream)
-        with self._request(profile, key, payload, cancel, TOTAL_SECONDS, IDLE_SECONDS) as response:
+        if vary:
+            payload["temperature"] = VARIED_TEMPERATURE
+        route = (profile.base_url, profile.model)
+        if route in self._no_temperature:
+            del payload["temperature"]
+        try:
+            return self._complete(profile, key, payload, selected_text, on_delta, cancel, on_thinking)
+        except ProviderError as exc:
+            # Some models refuse a temperature. Nothing has been shown yet, so ask once without it.
+            if exc.status not in (400, 422) or "temperature" not in payload:
+                raise
+        del payload["temperature"]
+        result = self._complete(profile, key, payload, selected_text, on_delta, cancel, on_thinking)
+        self._no_temperature.add(route)
+        return result
+
+    def _complete(self, profile, key, payload, source, on_delta, cancel, on_thinking) -> str:
+        with self._request(profile, key, payload, cancel) as (response, chunks):
             content_type = response.headers.get("content-type", "")
             if profile.stream and "text/event-stream" in content_type:
-                return self._read_stream(response, on_delta, on_thinking)
-            gate = _ThinkFilter()
-            data = json.loads(self._body_bytes(response))
-            result = (gate.feed(self._content(data)) + gate.flush()).strip()
+                return self._read_stream(chunks, source, on_delta, on_thinking)
+            gate, clean = _ThinkFilter(), _BoundaryFilter(source)
+            data = json.loads(self._body_bytes(chunks))
+            visible = gate.feed(self._content(data)) + gate.flush()
+            result = (clean.feed(visible) + clean.flush()).strip()
             if not result:
                 raise ProviderError("The model returned an empty or unsupported response.", "empty_response")
             if len(result) > MAX_OUTPUT_CHARS:
@@ -284,9 +355,8 @@ class ChatClient:
             "stream": False,
             "max_tokens": 1,
         }
-        with self._request(profile, key, payload, cancel, KEEP_ALIVE_TIMEOUT_SECONDS,
-                           KEEP_ALIVE_TIMEOUT_SECONDS) as response:
-            data = json.loads(self._body_bytes(response))
+        with self._request(profile, key, payload, cancel) as (_, chunks):
+            data = json.loads(self._body_bytes(chunks))
             # Reasoning models can use the entire token budget before producing visible text.
             choices = data.get("choices") if isinstance(data, dict) else None
             if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -295,18 +365,18 @@ class ChatClient:
     @contextmanager
     def _request(
         self, profile: Provider, key: str, payload: dict, cancel: threading.Event | None,
-        total_seconds: float, idle_seconds: float,
-    ) -> Iterator[httpx.Response]:
+    ) -> Iterator[tuple[httpx.Response, Iterator[bytes]]]:
         base, headers = self._config(profile, key)
         if payload["stream"]:
             headers["Accept"] = "text/event-stream, application/json"
         # Ask for the reply as it is, so a proxy cannot hold a compressed stream back.
         headers["Accept-Encoding"] = "identity"
-        timeout = httpx.Timeout(connect=8, read=idle_seconds, write=15, pool=10)
+        timeout = httpx.Timeout(connect=8, read=FIRST_REPLY_SECONDS, write=15, pool=10)
         cancel = cancel or threading.Event()
         if cancel.is_set():
             raise RequestCancelled()
-        deadline = time.monotonic() + total_seconds
+        started = time.monotonic()
+        clock = {"first": 0.0, "last": 0.0}  # when the first and latest pieces of the reply arrived
         flags = {"cancelled": False, "timeout": False}
         done = threading.Event()
         # Building a TLS context costs about 0.4 s. Plain http (local Ollama) needs none,
@@ -314,13 +384,24 @@ class ChatClient:
         verify = _tls_context() if base.startswith("https://") else False
         client = httpx.Client(timeout=timeout, transport=self.transport, follow_redirects=False, verify=verify)
 
+        def overdue(now: float) -> bool:
+            if not clock["first"]:
+                return now - started > FIRST_REPLY_SECONDS
+            return now - clock["first"] > TOTAL_SECONDS or now - clock["last"] > IDLE_SECONDS
+
+        def timed(response):
+            for chunk in response.iter_bytes():
+                clock["last"] = time.monotonic()
+                clock["first"] = clock["first"] or clock["last"]
+                yield chunk
+
         def watch():
             # Closing the client from here stops a blocked read at once, so Cancel is
             # immediate and the model server stops generating for nobody.
             while not done.wait(0.2):
                 if cancel.is_set():
                     flags["cancelled"] = True
-                elif time.monotonic() > deadline:
+                elif overdue(time.monotonic()):
                     flags["timeout"] = True
                 else:
                     continue
@@ -337,7 +418,7 @@ class ChatClient:
             with client.stream("POST", f"{base}/chat/completions", json=payload, headers=headers) as response:
                 if response.status_code >= 400:
                     raise self._http_error(response)
-                yield response
+                yield response, timed(response)
                 if cancel.is_set():
                     raise RequestCancelled()
                 if flags["timeout"]:

@@ -19,7 +19,7 @@ The tests run without a display, a model endpoint or an OS keychain. Please run 
 - **Add a test** for behaviour you change. UI changes should include a screenshot from `scripts/preview_ui.py` (synthetic data only).
 - **Never include real data** in issues, screenshots or tests: no personal text, API keys, window titles or file paths.
 - **Privacy rules are firm.** No telemetry, no sending text anywhere except the user's chosen model endpoint, and no storing readable text on disk.
-- **Icons** come from Lucide. To add one, edit `ICONS` in `scripts/fetch_icons.py` and run it. Do not edit `flowwriter/lucide_icons.py` by hand.
+- **Icons** come from Phosphor. To add one, edit `ICONS` in `scripts/fetch_icons.py` and run it. Do not edit `flowwriter/phosphor_icons.py` by hand.
 - **Platform claims** should match what you tested. If you could only test on one system, say so.
 
 ## Reporting a security problem

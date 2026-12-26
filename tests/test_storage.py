@@ -3,8 +3,8 @@ from contextlib import closing
 import sqlite3
 
 from cryptography.fernet import Fernet
-from flowwriter.storage import Store
-from flowwriter.domain import Action, Provider, PRESETS, PROMPT_ACTION
+from flowwriter.storage import LEGACY_PRESETS, Store
+from flowwriter.domain import Action, Provider, PRESETS, PROMPT_ACTION, REPHRASE_PROMPT
 
 
 def test_encrypted_history_and_readback(tmp_path):
@@ -187,7 +187,7 @@ def _legacy_db(path, version, *, custom_prompt=False):
         """)
         conn.executemany("INSERT INTO actions VALUES (?,?,?,?,?)", (
             (f"built-in-{index}", name, prompt, index // 6, index % 6)
-            for index, (name, prompt) in enumerate(PRESETS)
+            for index, (name, prompt) in enumerate(LEGACY_PRESETS)
         ))
         if version == 2:
             conn.execute("INSERT INTO actions VALUES (?,?,?,?,?)", ("built-in-prompt", *PROMPT_ACTION, 0, 6))
@@ -236,3 +236,18 @@ def test_upgrade_preserves_edited_wheel_presets(tmp_path):
         ("Improve", 3), ("Prompt", 6),
     ]
     store.close()
+
+
+def test_untouched_defaults_get_the_better_wording_and_edited_ones_stay(tmp_path):
+    for version in (0, 1, 2):
+        path = tmp_path / f"wording{version}.sqlite"
+        if version:
+            _legacy_db(path, version)
+            with closing(sqlite3.connect(path)) as conn, conn:
+                conn.execute("UPDATE actions SET prompt='My own summary' WHERE id='built-in-0'")
+        store = Store(path, None)
+        prompts = {a.name: a.prompt for a in store.actions()}
+        assert prompts["Rephrase"] == REPHRASE_PROMPT
+        assert prompts["Concise"] == dict(PRESETS)["Concise"]
+        assert prompts["Summarize"] == ("My own summary" if version else dict(PRESETS)["Summarize"])
+        store.close()

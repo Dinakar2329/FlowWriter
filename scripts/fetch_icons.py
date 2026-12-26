@@ -1,69 +1,77 @@
-"""Regenerate flowwriter/lucide_icons.py from the Lucide icon set (ISC licence).
+"""Regenerate flowwriter/phosphor_icons.py from the Phosphor icon set (MIT licence).
 
 Run on a development machine with internet access; the app itself never downloads icons:
 
     python scripts/fetch_icons.py
 
-Icons are fetched from the Iconify API (https://api.iconify.design/lucide/<name>.svg),
-reduced to their shape elements, and written as a plain Python dictionary so the packaged
-app needs no extra data files. Edit ICONS below to add or change an icon.
+Each icon is fetched from the Iconify API (https://iconify.design) in three weights and written as plain path data,
+so the packaged app needs no extra files. Edit ICONS below to add or change an icon.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 
-# app icon name -> Lucide icon name
+# app icon name -> Phosphor icon name
 ICONS = {
     # navigation and general
-    "overview": "layout-grid", "history": "history", "insights": "chart-column", "edit": "pencil",
-    "actions": "zap", "providers": "server", "shield": "shield-check", "keyboard": "keyboard",
-    "lock": "lock", "search": "search", "star": "star", "plus": "plus", "check": "check",
-    "close": "x", "copy": "copy", "trash": "trash-2", "reuse": "rotate-ccw", "sparkles": "sparkles",
-    "arrow": "arrow-right", "arrow-up": "arrow-up-right",
-    "chevron": "chevron-right", "chevron-left": "chevron-left", "chevron-down": "chevron-down",
+    "home": "house", "history": "clock-counter-clockwise", "insights": "chart-bar", "edit": "note-pencil",
+    "palette": "palette", "actions": "lightning", "providers": "cpu", "shield": "shield-check",
+    "keyboard": "keyboard", "chat": "chats-circle", "lock": "lock-simple", "search": "magnifying-glass",
+    "star": "star", "plus": "plus", "check": "check", "close": "x", "copy": "copy", "trash": "trash",
+    "reuse": "arrow-counter-clockwise", "refresh": "arrows-clockwise", "sparkles": "sparkle",
+    "test": "plugs-connected", "arrow": "arrow-right", "arrow-up": "arrow-up-right",
+    "chevron": "caret-right", "chevron-left": "caret-left", "chevron-down": "caret-down",
     # one icon per built-in action, looked up by action name (see icons.ACTION_ICONS)
-    "summarize": "align-left", "rephrase": "repeat-2", "refine": "wand-sparkles", "improve": "trending-up",
-    "professional": "briefcase", "concise": "minimize-2", "grammar": "spell-check", "bullets": "list",
-    "friendly": "smile", "expand": "maximize-2", "executive": "file-text", "code": "code",
-    "prompt": "message-square-text", "translate": "languages", "custom": "pencil-line",
+    "summarize": "text-align-left", "rephrase": "pencil-simple-line", "refine": "magic-wand",
+    "improve": "chart-line-up", "professional": "briefcase", "concise": "arrows-in-simple", "grammar": "text-aa",
+    "bullets": "list-bullets", "friendly": "smiley", "expand": "arrows-out-simple", "executive": "file-text",
+    "code": "code", "prompt": "terminal-window", "translate": "translate", "reply": "arrow-bend-up-left",
+    "explain": "lightbulb", "custom": "pencil-simple",
 }
-SHAPES = {"path", "circle", "rect", "line", "polyline", "polygon", "ellipse"}
-STYLE = {"fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "color"}   # the app sets these
-OUT = Path(__file__).resolve().parents[1] / "flowwriter" / "lucide_icons.py"
+WEIGHTS = ("", "-bold", "-fill")
+OUT = Path(__file__).resolve().parents[1] / "flowwriter" / "phosphor_icons.py"
 
 
-def shapes_of(svg_text: str) -> str:
-    """Only the drawing elements, without the wrapper's stroke, fill or size attributes."""
-    root = ET.fromstring(svg_text)
-    out = []
-    for element in root.iter():
-        tag = element.tag.split("}")[-1]
-        if tag in SHAPES:
-            attributes = " ".join(f'{key}="{value}"' for key, value in element.attrib.items() if key not in STYLE)
-            out.append(f"<{tag} {attributes}/>")
-    if not out:
-        raise ValueError("no drawable shapes found")
-    return "".join(out)
+def fetch_all(names: list[str]) -> dict[str, str]:
+    """Path data by icon name, fetched in bulk: one request per 60 icons."""
+    found = {}
+    for start in range(0, len(names), 60):
+        batch = names[start:start + 60]
+        request = Request("https://api.iconify.design/ph.json?icons=" + ",".join(batch),
+                          headers={"User-Agent": "icon-fetch-script"})
+        with urlopen(request, timeout=20) as response:
+            reply = json.load(response)
+        if reply.get("width", 256) != 256 or reply.get("not_found"):
+            raise ValueError(f"unexpected grid or missing icons: {reply.get('not_found')}")
+        for name in batch:
+            paths = [element.get("d") for element in ET.fromstring(f"<g>{reply['icons'][name]['body']}</g>").iter("path")]
+            if not paths:
+                raise ValueError(f"{name}: no paths found")
+            found[name] = " ".join(paths)
+    return found
 
 
 def main() -> None:
+    data = fetch_all(sorted({phosphor + weight for phosphor in ICONS.values() for weight in WEIGHTS}))
     lines = [
-        '"""Lucide icons (https://lucide.dev), ISC licence. GENERATED by scripts/fetch_icons.py: do not edit.',
+        '"""Phosphor icons (https://phosphoricons.com), MIT licence. GENERATED by scripts/fetch_icons.py: do not edit.',
         "",
-        "Copyright (c) Lucide Icons and Contributors. See THIRD_PARTY_NOTICES.md for the licence text.",
+        "Copyright (c) 2023 Phosphor Icons. See THIRD_PARTY_NOTICES.md for the licence text.",
         '"""',
         "",
-        "LUCIDE = {",
+        "# name: (regular, bold, fill) path data on a 256 grid",
+        "PHOSPHOR = {",
     ]
-    for name, lucide in ICONS.items():
-        request = Request(f"https://api.iconify.design/lucide/{lucide}.svg", headers={"User-Agent": "icon-fetch-script"})
-        with urlopen(request, timeout=20) as response:
-            lines.append(f'    "{name}": {shapes_of(response.read().decode("utf-8"))!r},  # lucide:{lucide}')
+    for name, phosphor in ICONS.items():
+        lines.append(f'    "{name}": (  # ph:{phosphor}')
+        lines += [f"        {data[phosphor + weight]!r}," for weight in WEIGHTS]
+        lines.append("    ),")
     lines.append("}")
     OUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"Wrote {len(ICONS)} icons to {OUT}")
+    print(f"Wrote {len(ICONS)} icons to {OUT.name}, {OUT.stat().st_size // 1024} KB")
 
 
 if __name__ == "__main__":

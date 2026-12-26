@@ -78,7 +78,8 @@ def test_all_navigation_controls_work(dashboard, qt_app):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
 
-    expected = ["Overview", "History", "Scratchpad", "Actions", "Providers", "Privacy", "Insights", "Shortcuts"]
+    expected = ["Home", "History", "Scratchpad", "Actions", "Models", "Privacy", "Insights", "Shortcuts",
+                "Personalization"]
     assert dashboard.page_names == expected
     for index, control in enumerate(dashboard.nav_buttons):
         assert control.accessibleName() == expected[index]
@@ -86,7 +87,7 @@ def test_all_navigation_controls_work(dashboard, qt_app):
         QTest.mouseClick(control, Qt.LeftButton)
         flush_ui(qt_app)
         assert dashboard.pages.currentIndex() == index
-        assert [item.isChecked() for item in dashboard.nav_buttons] == [i == index for i in range(8)]
+        assert [item.isChecked() for item in dashboard.nav_buttons] == [i == index for i in range(9)]
 
 
 @pytest.mark.parametrize("custom", [False, True])
@@ -174,7 +175,7 @@ def test_pages_fit_supported_window_sizes(dashboard, qt_app, width, height):
     add_history(dashboard)
     dashboard.refresh()
     dashboard.resize(width, height)
-    for index in range(8):
+    for index in range(9):
         dashboard.navigate(index)
         flush_ui(qt_app)
         page = dashboard.pages.currentWidget()
@@ -188,8 +189,7 @@ def test_pages_fit_supported_window_sizes(dashboard, qt_app, width, height):
     dashboard.resize(1360, 880)
     dashboard.navigate(0)
     flush_ui(qt_app)
-    assert dashboard.home_rail.width() == 268
-    assert dashboard.shortcut_card.isVisible()
+    assert dashboard.home_rail.width() == dashboard.RAIL_WIDTH
 
 
 @pytest.mark.parametrize("cipher_available,save_history,private,expected", [
@@ -227,9 +227,9 @@ def test_empty_history_provides_a_working_start_action(dashboard, qt_app):
 def test_vector_icons_render_at_multiple_resolutions(qt_app):
     from PySide6.QtCore import QSize
     from PySide6.QtGui import QIcon
-    from flowwriter.icons import PATHS, icon
+    from flowwriter.icons import NAMES, icon
 
-    for name in PATHS:
+    for name in NAMES:
         for scale in (1.0, 2.0):
             raster = icon(name).pixmap(QSize(24, 24), scale).toImage()
             assert raster.width() == 24 * scale
@@ -247,7 +247,7 @@ def test_preview_controls_fit_and_emit_edited_text(qt_app):
     preview.show_loading(QPoint(400, 200), "Polish")
     preview.show_result("Initial output")
     flush_ui(qt_app)
-    for control in (preview.copy_btn, preview.cancel_btn, preview.primary_btn):
+    for control in (preview.again_btn, preview.copy_btn, preview.primary_btn):
         assert preview.card.rect().contains(control.mapTo(preview.card, control.rect().topRight()))
     preview.preview_box.setPlainText("My edited output")
     copied = QSignalSpy(preview.copied)
@@ -349,152 +349,33 @@ def test_feed_text_keeps_literal_content_and_has_room_for_lines(dashboard, qt_ap
     from flowwriter.dashboard_widgets import ReadableText
 
     add_history(dashboard)
-    dashboard.refresh()
+    dashboard.navigate(1)
     flush_ui(qt_app)
-    text = dashboard.home.widget().findChild(ReadableText)
+    text = dashboard.history.widget().findChild(ReadableText)
     assert text.textFormat() == Qt.PlainText
     assert text._document(300).toPlainText() == "<b>Keep this literal.</b> Your revised draft."
     assert text.heightForWidth(100) > text.heightForWidth(500)
     assert text.height() >= text.heightForWidth(text.width())
 
 
-def recent_entries(dashboard):
-    from flowwriter.dashboard_widgets import RecentEntry
-    return dashboard.recent_scroll.widget().findChildren(RecentEntry)
+def test_home_shows_the_newest_results_and_more_of_them_in_a_taller_window(dashboard, qt_app):
+    from flowwriter.dashboard_widgets import ElideLabel, RecentEntry
 
+    def shown():
+        flush_ui(qt_app)
+        return [row.findChild(ElideLabel, "body").text() for row in dashboard.home.findChildren(RecentEntry)]
 
-def pager_buttons(dashboard):
-    from PySide6.QtWidgets import QPushButton
-    return {item.accessibleName(): item for item in dashboard.recent_pager.findChildren(QPushButton)
-            if not item.isHidden()}
-
-
-def test_recent_transformations_paginate_without_gaps_or_duplicates(dashboard, qt_app):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-
+    assert shown() == [] and dashboard.home_empty.isVisible() and not dashboard.see_all.isVisible()
     for i in range(25):
         dashboard.store.log_action("Polish", input_text=f"Draft {i}", output_text=f"Output {i}")
+    dashboard.resize(1180, 620)
     dashboard.refresh()
-    flush_ui(qt_app)
-    assert dashboard.recent_pager.isVisible()
-    assert dashboard.recent_pager.summary.text() == "1–10 of 25"
-    seen = [e.findChild(type(dashboard.recent_pager.summary), "body").text() for e in recent_entries(dashboard)]
-    assert len(seen) == 10 and seen[0] == "Output 24"
-    assert not pager_buttons(dashboard)["Previous page"].isEnabled()
-
-    QTest.mouseClick(pager_buttons(dashboard)["Next page"], Qt.LeftButton)
-    flush_ui(qt_app)
-    assert dashboard.recent_pager.summary.text() == "11–20 of 25"
-    second = [e.findChild(type(dashboard.recent_pager.summary), "body").text() for e in recent_entries(dashboard)]
-    assert second[0] == "Output 14" and not set(seen) & set(second)
-
-    QTest.mouseClick(pager_buttons(dashboard)["Page 3 of 3"], Qt.LeftButton)
-    flush_ui(qt_app)
-    last = recent_entries(dashboard)
-    assert len(last) == 5
-    assert dashboard.recent_pager.summary.text() == "21–25 of 25"
-    assert not pager_buttons(dashboard)["Next page"].isEnabled()
-    assert pager_buttons(dashboard)["Page 3 of 3"].accessibleDescription() == "Current page"
-
-
-def test_recent_pager_is_hidden_when_everything_fits_on_one_page(dashboard, qt_app):
-    for i in range(10):
-        dashboard.store.log_action("Polish", input_text=f"Draft {i}", output_text=f"Output {i}")
-    dashboard.refresh()
-    flush_ui(qt_app)
-    assert len(recent_entries(dashboard)) == 10
-    assert not dashboard.recent_pager.isVisible()
-    dashboard.store.log_action("Polish", input_text="One more", output_text="Eleventh")
-    dashboard.refresh()
-    flush_ui(qt_app)
-    assert dashboard.recent_pager.isVisible()
-    assert len(recent_entries(dashboard)) == 10
-
-
-def test_recent_page_is_kept_on_refresh_and_clamped_after_deletes(dashboard, qt_app):
-    for i in range(21):
-        dashboard.store.log_action("Polish", input_text=f"Draft {i}", output_text=f"Output {i}")
-    dashboard.refresh()
-    dashboard.go_to_recent_page(2)
-    flush_ui(qt_app)
-    assert len(recent_entries(dashboard)) == 1
-    dashboard.refresh()
-    flush_ui(qt_app)
-    assert dashboard._recent_page == 2  # a background refresh must not bounce the reader to page 1
-    dashboard.store.delete_history(dashboard.store.history_page(limit=1, offset=20)[0]["id"])
-    dashboard.refresh()
-    flush_ui(qt_app)
-    assert dashboard._recent_page == 1
-    assert len(recent_entries(dashboard)) == 10
-    dashboard.store.clear_history()
-    dashboard.refresh()
-    flush_ui(qt_app)
-    assert dashboard.home_empty.isVisible()
-    assert not dashboard.recent_scroll.isVisible() and not dashboard.recent_pager.isVisible()
-
-
-def test_recent_list_scrolls_inside_its_card(dashboard, qt_app):
-    from PySide6.QtCore import Qt
-
-    for i in range(10):
-        dashboard.store.log_action("Polish", input_text="x", output_text="A longer result sentence. " * 12)
-    dashboard.refresh()
-    flush_ui(qt_app)
-    area = dashboard.recent_scroll
-    bar = area.verticalScrollBar()
-    assert area.height() <= dashboard.RECENT_MAX_HEIGHT
-    assert bar.maximum() > 0, "a full page of long entries must scroll inside the card"
-    assert area.bottom_fade.isVisible() and not area.top_fade.isVisible()
-    assert area.horizontalScrollBarPolicy() == Qt.ScrollBarAlwaysOff
-    bar.setValue(bar.maximum())
-    flush_ui(qt_app)
-    assert area.top_fade.isVisible() and not area.bottom_fade.isVisible()
-    dashboard.go_to_recent_page(0)
-    assert bar.value() == 0  # changing page starts at the top
-
-
-def test_wheel_scrolls_list_first_then_the_page_behind_it(dashboard, qt_app):
-    from PySide6.QtCore import QPoint, QPointF, Qt
-    from PySide6.QtGui import QWheelEvent
-    from PySide6.QtWidgets import QApplication
-
-    for i in range(10):
-        dashboard.store.log_action("Polish", input_text="x", output_text="A longer result sentence. " * 12)
-    dashboard.resize(920, 620)
-    dashboard.refresh()
-    flush_ui(qt_app)
-    inner, page = dashboard.recent_scroll.verticalScrollBar(), dashboard.home.verticalScrollBar()
-    assert inner.maximum() > 0 and page.maximum() > 0
-    page.setValue(page.maximum() // 2)
-    viewport = dashboard.recent_scroll.viewport()
-
-    def wheel(delta):
-        position = QPointF(viewport.rect().center())
-        QApplication.sendEvent(viewport, QWheelEvent(
-            position, viewport.mapToGlobal(position), QPoint(0, 0), QPoint(0, delta), Qt.NoButton,
-            Qt.NoModifier, Qt.NoScrollPhase, False))
-
-    before = page.value()
-    wheel(-120)
-    assert inner.value() > 0 and page.value() == before, "the list scrolls first"
-    for _ in range(80):
-        wheel(-120)
-    assert inner.value() == inner.maximum()
-    assert page.value() > before, "at the end of the list the page behind must keep scrolling"
-    for _ in range(80):
-        wheel(120)
-    assert inner.value() == 0 and page.value() < before
-
-
-def test_short_recent_list_does_not_leave_blank_space(dashboard, qt_app):
-    add_history(dashboard)
-    dashboard.refresh()
-    flush_ui(qt_app)
-    entry = recent_entries(dashboard)[0]
-    assert dashboard.recent_scroll.height() < dashboard.RECENT_MAX_HEIGHT
-    assert dashboard.recent_scroll.verticalScrollBar().maximum() == 0
-    assert dashboard.recent_scroll.height() >= entry.height()
+    assert shown() == [f"Output {i}" for i in range(24, 19, -1)]
+    assert not dashboard.home_empty.isVisible()
+    dashboard.resize(1180, 1000)
+    assert shown() == [f"Output {i}" for i in range(24, 14, -1)]
+    dashboard.see_all.click()
+    assert dashboard.pages.currentIndex() == 1
 
 
 def test_page_numbers_collapse_long_ranges():
@@ -535,8 +416,8 @@ def test_badge_and_packaged_ico_have_contrast_and_multiple_sizes(qt_app, tmp_pat
     for size in (16, 32, 256):
         image = app_icon().pixmap(QSize(size, size)).toImage()
         colors = [image.pixelColor(x, y) for x in range(size) for y in range(size)]
-        assert any(c.alpha() > 200 and c.red() > 240 and 120 < c.green() < 210 for c in colors)
-        assert any(c.alpha() > 200 and c.red() < 60 for c in colors)
+        assert any(c.alpha() > 200 and c.blue() > 180 and c.red() < 120 for c in colors)      # blue badge
+        assert any(c.alpha() > 200 and min(c.red(), c.green()) > 200 for c in colors)         # white mark
     target = tmp_path / "app.ico"
     write_app_ico(target)
     data = target.read_bytes()
@@ -547,7 +428,7 @@ def test_badge_and_packaged_ico_have_contrast_and_multiple_sizes(qt_app, tmp_pat
 def test_styles_keep_positive_point_sizes_and_emit_no_font_warning(dashboard, qt_app, capfd):
     from PySide6.QtWidgets import QWidget
 
-    for index in range(7):
+    for index in range(9):
         dashboard.navigate(index)
         flush_ui(qt_app)
         dashboard.grab()
@@ -572,19 +453,6 @@ def test_disabled_replacement_cannot_be_invoked_through_shortcut(qt_app):
     preview.hide()
     preview.deleteLater()
     flush_ui(qt_app)
-
-
-def test_scroll_viewport_does_not_cover_rounded_workspace_corners(dashboard, qt_app):
-    from PySide6.QtCore import QPoint
-    from PySide6.QtWidgets import QFrame
-
-    flush_ui(qt_app)
-    frame = dashboard.findChild(QFrame, "workspace")
-    image = dashboard.grab().toImage()
-    for point in (QPoint(1, 2), QPoint(1, frame.height() - 3)):
-        position = frame.mapTo(dashboard, point)
-        color = image.pixelColor(position)
-        assert color.red() == color.green() == color.blue() == 245
 
 
 def test_action_selection_has_no_focus_frame_and_keyboard_still_works(dashboard, qt_app):
@@ -616,7 +484,7 @@ def test_sidebar_focus_uses_background_instead_of_dark_border(dashboard, qt_app)
     assert control.isChecked()
 
 
-def test_details_dialog_is_readable_with_dark_system_palette(dashboard, qt_app):
+def test_details_dialog_is_readable_whatever_palette_the_system_uses(dashboard, qt_app):
     from PySide6.QtGui import QPalette, QColor
     from PySide6.QtWidgets import QPlainTextEdit
     from flowwriter.dashboard import HistoryDialog
@@ -664,7 +532,7 @@ def test_themed_confirmation_keeps_yes_no_and_safe_default(dashboard, qt_app, an
         dialog.button(getattr(MessageBox, answer)).click()
     QTimer.singleShot(0, respond)
     dashboard.delete_history_row(record)
-    assert observed == [(True, True, True, 255, 38)]
+    assert observed == [(True, True, True, 252, 27)]
     assert len(dashboard.store.recent()) == remaining
 
 
@@ -679,7 +547,7 @@ def test_confirmation_escape_cancels(dashboard, qt_app):
     assert result == MessageBox.No
 
 
-def test_parentless_information_and_warning_use_the_same_light_dialog(qt_app):
+def test_parentless_information_and_warning_use_the_same_dialog(qt_app):
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QPalette
     from flowwriter.dialogs import MessageBox
@@ -692,4 +560,4 @@ def test_parentless_information_and_warning_use_the_same_light_dialog(qt_app):
     for method in (MessageBox.information, MessageBox.warning):
         QTimer.singleShot(0, respond)
         assert method(None, "Message", "Literal <text> remains readable.") == MessageBox.Ok
-    assert observed == [(255, "Literal <text> remains readable.")] * 2
+    assert observed == [(252, "Literal <text> remains readable.")] * 2

@@ -1,14 +1,17 @@
 """Presentation-only pieces composed by the desktop dashboard."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QSize, Signal, QRect, QEvent, QTimer
-from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen,
+from PySide6.QtCore import Qt, QPointF, QRectF, QSize, Signal, QRect, QEvent
+from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient,
                           QTextDocument, QTextCursor, QTextBlockFormat, QPalette, QAbstractTextDocumentLayout)
 from PySide6.QtWidgets import (QComboBox, QFrame, QLabel, QPushButton, QHBoxLayout,
-                              QVBoxLayout, QWidget, QScrollArea, QAbstractScrollArea, QApplication,
-                              QStyledItemDelegate, QStyle, QStyleOptionButton, QStylePainter)
+                              QVBoxLayout, QWidget, QScrollArea, QSizePolicy, QStyledItemDelegate,
+                              QStyle, QStyleOptionButton, QStylePainter)
 
-from .icons import icon
+from .icons import action_tile, icon
+from .insights import split_source
+from .labels import when
+from .theme import theme
 
 
 def label(text, style="", wrap=False):
@@ -18,6 +21,58 @@ def label(text, style="", wrap=False):
         item.setObjectName(style)
     item.setWordWrap(wrap)
     return item
+
+
+class ElideLabel(QLabel):
+    """One line that is shortened with "…" to the space it has, with the full text in the tooltip.
+
+    This is the only place the app shortens text to fit, so nothing is ever cut without a sign.
+    """
+
+    def __init__(self, text="", style="", mode=Qt.ElideRight):
+        super().__init__()
+        self.mode = mode
+        self.setTextFormat(Qt.PlainText)
+        if style:
+            self.setObjectName(style)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setText(text)
+
+    def setText(self, text):
+        super().setText(str(text))
+        self._sync_tooltip()
+
+    def _shown(self) -> str:
+        line = " ".join(self.text().split())
+        return self.fontMetrics().elidedText(line, self.mode, self.contentsRect().width())
+
+    def _sync_tooltip(self):
+        self.setToolTip(self.text()[:1000] if self._shown() != self.text() else "")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_tooltip()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(self.contentsRect(), Qt.AlignVCenter | Qt.AlignLeft | Qt.TextSingleLine, self._shown())
+        painter.end()
+
+
+class IconView(QWidget):
+    """An icon that is not a button. It follows theme changes, unlike a label holding a picture."""
+
+    def __init__(self, picture, size=20):
+        super().__init__()
+        self.picture = picture
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        self.picture.paint(painter, self.rect())
+        painter.end()
 
 
 def surface(inner_padding=18, muted=False):
@@ -67,7 +122,9 @@ class AppButton(QPushButton):
         left = area.left() + (area.width() - (size.width() + self.GAP + text_width)) / 2
         mode = QIcon.Normal if self.isEnabled() else QIcon.Disabled
         pixmap = icon_.pixmap(size, self.devicePixelRatioF(), mode, QIcon.Off)
-        painter.drawPixmap(round(left), round(area.center().y() + 0.5 - size.height() / 2), pixmap)
+        ratio = self.devicePixelRatioF()        # line the icon up with whole screen pixels at any scale
+        top = area.top() + (area.height() - size.height()) / 2
+        painter.drawPixmap(QPointF(round(left * ratio) / ratio, round(top * ratio) / ratio), pixmap)
         group = QPalette.Active if self.isEnabled() else QPalette.Disabled
         painter.setPen(self.palette().color(group, QPalette.ButtonText))
         painter.setFont(self.font())
@@ -82,13 +139,15 @@ def button(text, primary=False, icon_name=None):
     item.setCursor(Qt.PointingHandCursor)
     if icon_name:
         # Match the icon to the text colour of the button style it sits in.
-        item.setIcon(icon(icon_name, "#28241D" if primary else "#302E2B"))
+        item.setIcon(icon(icon_name, "on_btn" if primary else "ink"))
         item.setIconSize(QSize(18, 18))
     return item
 
 
 def icon_button(name, tooltip):
-    item = button("", icon_name=name)
+    item = button("")
+    item.setIcon(icon(name, "mut"))
+    item.setIconSize(QSize(18, 18))
     item.setObjectName("iconButton")
     item.setFixedSize(34, 34)
     item.setToolTip(tooltip)
@@ -104,16 +163,16 @@ def divider():
 
 
 class ScrollFade(QWidget):
-    def __init__(self, parent, top=False, color="#FFFFFF"):
+    def __init__(self, parent, top=False, color="win"):
         super().__init__(parent)
         self.top = top
-        self.color = QColor(color)
+        self.color = color
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_NoSystemBackground)
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        solid, clear = QColor(self.color), QColor(self.color)
+        solid, clear = theme.color(self.color), theme.color(self.color)
         solid.setAlpha(255)
         clear.setAlpha(0)
         gradient = QLinearGradient(0, 0, 0, self.height())
@@ -126,7 +185,7 @@ class ScrollFade(QWidget):
 class SoftScrollArea(QScrollArea):
     """Fade scroll boundaries into the surface behind them without intercepting input."""
 
-    def __init__(self, fade="#FFFFFF"):
+    def __init__(self, fade="win"):
         super().__init__()
         self.top_fade = ScrollFade(self.viewport(), top=True, color=fade)
         self.bottom_fade = ScrollFade(self.viewport(), color=fade)
@@ -148,80 +207,6 @@ class SoftScrollArea(QScrollArea):
         self.bottom_fade.setVisible(bar.value() < bar.maximum())
         self.top_fade.raise_()
         self.bottom_fade.raise_()
-
-
-class FeedScrollArea(SoftScrollArea):
-    """A scroller that is only as tall as its content, up to `max_height`.
-
-    Short pages stay compact; long pages get their own scrollbar instead of
-    stretching the whole dashboard.
-    """
-
-    def __init__(self, max_height=460, fade="#F7F7F7"):
-        super().__init__(fade=fade)
-        self.max_height = max_height
-        self._fit_pending = False
-        self.setWidgetResizable(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setFrameShape(QFrame.NoFrame)
-        self.viewport().setAutoFillBackground(False)
-
-    def setWidget(self, widget):
-        super().setWidget(widget)
-        # Rows added after the first measurement are laid out later. Re-measure when the
-        # content settles, or the list can stay at the height it had before they existed.
-        widget.installEventFilter(self)
-
-    def eventFilter(self, watched, event):
-        if watched is self.widget() and event.type() in (QEvent.Resize, QEvent.LayoutRequest):
-            self._schedule_fit()
-        return super().eventFilter(watched, event)
-
-    def _schedule_fit(self):
-        if not self._fit_pending:
-            self._fit_pending = True
-            QTimer.singleShot(0, self._deferred_fit)
-
-    def _deferred_fit(self):
-        self._fit_pending = False
-        self.fit()
-
-    def fit(self):
-        content = self.widget()
-        layout = content.layout() if content else None
-        if layout is None:
-            return
-        layout.activate()
-        width = self.viewport().width() or self.width()
-        needed = layout.totalHeightForWidth(width)
-        if needed <= 0:
-            needed = content.sizeHint().height()
-        height = max(1, min(needed, self.max_height))
-        if self.height() != height:
-            self.setFixedHeight(height)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.fit()
-
-    def wheelEvent(self, event):
-        """Hand the wheel to the page behind once this list can't scroll further.
-
-        Qt does not chain an ignored wheel event out of a scroll area, so without
-        this the page would appear frozen while the pointer is over the list.
-        """
-        bar = self.verticalScrollBar()
-        delta = event.angleDelta().y() or event.pixelDelta().y()
-        stuck = (delta > 0 and bar.value() <= bar.minimum()) or (delta < 0 and bar.value() >= bar.maximum())
-        if bar.maximum() <= bar.minimum() or stuck:
-            outer = self.parentWidget()
-            while outer is not None and not isinstance(outer, QAbstractScrollArea):
-                outer = outer.parentWidget()
-            if outer is not None:
-                QApplication.sendEvent(outer.viewport(), event)
-            event.accept()
-            return
-        super().wheelEvent(event)
 
 
 def page_numbers(current, total, span=1):
@@ -266,7 +251,7 @@ class Pager(QWidget):
         item.setToolTip(tooltip)
         item.setEnabled(enabled)
         if icon_name:
-            item.setIcon(icon(icon_name, "#686256"))
+            item.setIcon(icon(icon_name, "mut"))
             item.setIconSize(QSize(16, 16))
         if current:
             item.setAccessibleDescription("Current page")
@@ -303,7 +288,7 @@ class SelectField(QComboBox):
         super().paintEvent(event)
         painter = QPainter(self)
         bounds = QRect(self.width() - 26, (self.height() - 14) // 2, 14, 14)
-        icon("chevron-down", "#736F67").paint(painter, bounds)
+        icon("chevron-down", "mut").paint(painter, bounds)
         painter.end()
 
 
@@ -315,32 +300,45 @@ class SelectionDelegate(QStyledItemDelegate):
         option.state &= ~QStyle.State_HasFocus
 
 
-class FlowArtwork(QWidget):
-    """Quiet, resolution-independent ribbon illustration for the welcome banner."""
+class HeroCard(QFrame):
+    """The welcome banner: a blue card with flowing lines that fade out towards the text."""
 
-    def __init__(self):
-        super().__init__()
-        self.setFixedWidth(130)
-        self.setMinimumHeight(120)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+    RADIUS = 14
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.scale(self.width() / 130, self.height() / 160)
-        gradient = QLinearGradient(0, 0, 0, 160)
-        gradient.setColorAt(0, QColor(190, 190, 190, 0))
-        gradient.setColorAt(.1, QColor(190, 190, 190, 0))
-        gradient.setColorAt(.3, QColor(190, 190, 190, 160))
-        gradient.setColorAt(.6, QColor(160, 160, 160, 190))
-        gradient.setColorAt(.9, QColor(160, 160, 160, 0))
-        gradient.setColorAt(1, QColor(160, 160, 160, 0))
-        painter.setPen(QPen(gradient, 1.2))
-        for offset in range(0, 60, 5):
-            path = QPainterPath()
-            path.moveTo(12 + offset * .55, 150)
-            path.cubicTo(120 + offset * .1, 95, -10 + offset * .45, 80, 85 + offset * .55, 10)
-            painter.drawPath(path)
+        width, height = self.width(), self.height()
+        box = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
+        base = QLinearGradient(0, 0, width, height * 1.4)
+        base.setColorAt(0, QColor("#141B33"))
+        base.setColorAt(1, QColor("#22378A"))
+        painter.setPen(QPen(QColor(255, 255, 255, 26), 1))
+        painter.setBrush(base)
+        painter.drawRoundedRect(box, self.RADIUS, self.RADIUS)
+        glow = QRadialGradient(QPointF(width * .88, 0), max(width * .5, 1))
+        glow.setColorAt(0, QColor(76, 116, 236, 255))
+        glow.setColorAt(1, QColor(76, 116, 236, 0))
+        painter.setBrush(glow)
+        painter.drawRoundedRect(box, self.RADIUS, self.RADIUS)
+        outline = QPainterPath()
+        outline.addRoundedRect(box, self.RADIUS, self.RADIUS)
+        painter.setClipPath(outline)
+        # The lines keep their shape and sit against the right edge at any card width.
+        scale = height / 160
+        painter.translate(width - 300 * scale, 0)
+        painter.scale(scale, scale)
+        ink = QLinearGradient(0, 0, 0, 160)
+        ink.setColorAt(0, QColor(255, 255, 255, 0))
+        ink.setColorAt(.3, QColor(201, 216, 255, 190))
+        ink.setColorAt(.65, QColor(143, 176, 255, 178))
+        ink.setColorAt(1, QColor(143, 176, 255, 0))
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(ink, 1.3))
+        for offset in range(0, 84, 6):
+            line = QPainterPath(QPointF(70 + offset * .6, 165))
+            line.cubicTo(250 + offset * .1, 105, 40 + offset * .5, 75, 190 + offset * .75, -8)
+            painter.drawPath(line)
         painter.end()
 
 
@@ -387,44 +385,28 @@ class ReadableText(QLabel):
 
 
 class RecentEntry(QFrame):
-    """Readable history preview with explicit, keyboard-accessible row actions."""
+    """One saved result: what was written, which action made it, and where and when."""
 
     opened = Signal()
     copied = Signal()
 
-    def __init__(self, record, timestamp: str):
+    def __init__(self, record):
         super().__init__()
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 18, 10, 18)
-        layout.setSpacing(20)
-        time = QLabel(timestamp)  # "Today\n12:54 PM": two short lines, so rows from different days differ
-        time.setObjectName("muted")
-        time.setFixedWidth(76)
-        layout.addWidget(time, 0, Qt.AlignTop)
+        layout.setContentsMargins(14, 9, 10, 9)
+        layout.setSpacing(12)
+        layout.addWidget(IconView(action_tile(record["action"]), 28))
         text = QVBoxLayout()
-        text.setSpacing(9)
-        title = QLabel(record["action"])
-        title.setTextFormat(Qt.PlainText)
-        title.setObjectName("h3")
-        text.addWidget(title)
+        text.setSpacing(2)
         content = " ".join((record["output_text"] or record["input_text"]).split())
-        excerpt = ReadableText(content[:210] + ("…" if len(content) > 210 else ""))
-        excerpt.setTextFormat(Qt.PlainText)
-        excerpt.setObjectName("body")
-        excerpt.setWordWrap(True)
-        text.addWidget(excerpt)
+        text.addWidget(ElideLabel(content[:400], "body"))
+        source = split_source(record["source_app"])[0] if record["source_app"] else ""
+        text.addWidget(ElideLabel(f"{record['action']}{' in ' + source if source else ''}, {when(record['created_at'])}", "muted"))
         layout.addLayout(text, 1)
         for name, tooltip, signal in (
             ("copy", "Copy transformed text", self.copied),
-            ("arrow-up", "Open transformation details", self.opened),
+            ("chevron", "Open transformation details", self.opened),
         ):
-            control = QPushButton()
-            control.setObjectName("iconButton")
-            control.setIcon(icon(name, "#686256"))
-            control.setIconSize(QSize(18, 18))
-            control.setFixedSize(32, 32)
-            control.setToolTip(tooltip)
-            control.setAccessibleName(tooltip)
-            control.setCursor(Qt.PointingHandCursor)
+            control = icon_button(name, tooltip)
             control.clicked.connect(lambda checked=False, target=signal: target.emit())
             layout.addWidget(control, 0, Qt.AlignVCenter)

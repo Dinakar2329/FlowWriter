@@ -115,6 +115,6 @@ python scripts/preview_overlays.py --output-dir out
 
 ## License
 
-[MIT](LICENSE). Icons are from [Lucide](https://lucide.dev) (ISC). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for all third-party licences.
+[MIT](LICENSE). Icons are from [Phosphor](https://phosphoricons.com) (MIT); the fonts Inter and Geist use the SIL Open Font License. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for all third-party licences.
 
 The radial action menu is inspired by the one in Filee. The project is independent of both Filee and Wispr Flow.

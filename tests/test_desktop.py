@@ -8,7 +8,7 @@ from textwrap import dedent
 import time
 
 
-def test_native_titlebar_uses_light_neutral_colors(monkeypatch):
+def test_native_titlebar_follows_the_theme(monkeypatch):
     from flowwriter import windows
     from types import SimpleNamespace
     calls = []
@@ -18,15 +18,15 @@ def test_native_titlebar_uses_light_neutral_colors(monkeypatch):
         return 0
     monkeypatch.setattr(windows.sys, "platform", "win32")
     monkeypatch.setattr(windows.ctypes, "WinDLL", lambda name: SimpleNamespace(DwmSetWindowAttribute=attribute), raising=False)
-    assert windows.apply_titlebar(123456789012)
-    assert calls == [(123456789012, 20, 0), (123456789012, 35, 0xF5F5F5),
-                     (123456789012, 36, 0x262626), (123456789012, 34, 0xE5E5E5)]
+    assert windows.apply_titlebar(123456789012, True, "#17181B", "#A3A7B0", "#313237")
+    assert calls == [(123456789012, 20, 1), (123456789012, 35, 0x1B1817),
+                     (123456789012, 36, 0xB0A7A3), (123456789012, 34, 0x373231)]
 
 
 def test_unsupported_titlebar_api_is_optional(monkeypatch):
     from flowwriter import windows
     monkeypatch.setattr(windows.sys, "platform", "linux")
-    assert not windows.apply_titlebar(1)
+    assert not windows.apply_titlebar(1, False, "#FFFFFF", "#000000", "#FFFFFF")
 
 
 def test_build_includes_windowed_executable_and_badge():
@@ -37,6 +37,8 @@ def test_build_includes_windowed_executable_and_badge():
     assert "--onedir" in args
     assert args[args.index("--icon") + 1] == str(icon_path)
     assert args[-1] == str(ROOT / "run.py")
+    source, target = args[args.index("--add-data") + 1].rsplit(os.pathsep, 1)
+    assert target == "flowwriter/assets" and (Path(source) / "fonts" / "Inter.ttf").is_file()
 
 
 def test_second_launch_reopens_the_existing_dashboard(tmp_path):

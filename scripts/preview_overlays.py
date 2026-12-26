@@ -14,12 +14,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cryptography.fernet import Fernet
 from PySide6.QtCore import QPoint, QTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QImage, QLinearGradient, QPainter, QPixmap, QRegion
+from PySide6.QtWidgets import QApplication, QWidget
 
 from flowwriter.overlay import PreviewPopupCard
 from flowwriter.radial import RadialMenuWindow
 from flowwriter.storage import Store
 from flowwriter.styles import configure_theme
+
+
+def wallpaper(size: int) -> QImage:
+    """A made-up desktop behind the glass, so no real screen is ever captured."""
+    image = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+    colours = QLinearGradient(0, 0, size, size)
+    for at, colour in ((0, "#123A7A"), (.5, "#4B4FA8"), (1, "#2C8FA6")):
+        colours.setColorAt(at, colour)
+    painter = QPainter(image)
+    painter.fillRect(image.rect(), colours)
+    painter.end()
+    return image
 
 
 def main():
@@ -33,19 +46,23 @@ def main():
         store = Store(Path(temporary) / "preview.db", Fernet(Fernet.generate_key()))
         wheel = RadialMenuWindow()
         wheel.set_actions(store.actions())
+        behind = wallpaper(wheel.SIZE * 2)
         wheel.show()
         card = PreviewPopupCard()
-        card.show_loading(QPoint(100, 100), "Polish")
-        card.show_result("Thanks for sharing your thoughts. I have updated the proposal to reflect "
-                         "our conversation and would love to hear what you think.")
+        card.show_loading(QPoint(100, 100), "Rephrase")
+        card.show_result("Thanks for sharing your thoughts. I have updated the proposal and would love to hear what you think.",
+                         "thanks for share your thoughts. I updated the proposal and would love to hear what you think.", 900)
         card.show()
 
         def capture():
+            wheel.set_backdrop(behind)      # here, because the wheel drops its glass if the cursor is far away
             wheel.is_back_face = False      # a stray scroll event can flip it; always show the front
-            wheel.update()
-            for name, widget in (("wheel", wheel), ("result-card", card)):
+            for name, widget, ground in (("wheel", wheel, behind), ("result-card", card, wallpaper(card.width() * 2))):
                 target = args.output_dir / f"{name}.png"
-                if not widget.grab().save(str(target)):
+                shot = QPixmap.fromImage(ground).copy(0, 0, widget.width() * 2, widget.height() * 2)
+                shot.setDevicePixelRatio(2)
+                widget.render(shot, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+                if not shot.save(str(target)):
                     raise RuntimeError(f"Could not save {target}")
                 print("Saved", target)
             app.quit()

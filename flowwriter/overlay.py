@@ -1,54 +1,38 @@
-"""Floating result and edit card shown next to the selected text."""
+"""The small card beside the selected text: waiting, the result to review, a custom instruction, or an error."""
 from __future__ import annotations
-from PySide6.QtCore import QPoint, QPropertyAnimation, Qt, Signal, QTimer, QSize
-from PySide6.QtGui import QColor, QCursor, QFont, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QWidget, QFrame, QGraphicsDropShadowEffect, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QTextEdit)
-from .radial import screen_bounds, clamp_into
-from .icons import icon
-from .dashboard_widgets import AppButton
 
-CARD_STYLE = """
-* { font-family: "Segoe UI Variable Text", "Segoe UI", "Inter", sans-serif; }
-QFrame#card {
-    background-color: #252720;
-    border: 1px solid rgba(255, 255, 255, 22);
-    border-radius: 14px;
-}
-QLabel { background: transparent; border: none; }
-QLabel#title { color: #F7F5EC; font-size: 10.5pt; font-weight: 600; }
-QLabel#status { color: #BABDAF; font-size: 9pt; }
-QLabel#hint { color: #A5AA99; font-size: 8.25pt; }
-QLabel#error { color: #F0A3A3; font-size: 9pt; }
+from difflib import SequenceMatcher
+import math
+import re
 
-QLineEdit, QTextEdit {
-    background-color: #1C1E19;
-    border: 1px solid rgba(255, 255, 255, 18);
-    border-radius: 10px;
-    padding: 9px 12px;
-    color: #F3F0E6;
-    font-size: 9.75pt;
-    selection-background-color: #5C543B;
-}
-QLineEdit:focus, QTextEdit:focus { border: 1px solid rgba(255, 255, 255, 56); }
+from PySide6.QtCore import QPoint, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut, QTextCursor
+from PySide6.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QTextEdit, QVBoxLayout, QWidget,
+)
 
-QPushButton { border-radius: 8px; padding: 7px 14px; font-size: 9pt; font-weight: 600; }
-QPushButton#primaryBtn { background-color: #FFB44D; color: #28241D; border: none; }
-QPushButton#primaryBtn:hover { background-color: #FFAA35; }
-QPushButton#primaryBtn:disabled { background-color: #2A2A31; color: #6B6B74; }
-QPushButton#ghostBtn {
-    background-color: transparent; color: #DDDCD3;
-    border: 1px solid rgba(255, 255, 255, 26);
-}
-QPushButton#ghostBtn:hover { background-color: rgba(255, 255, 255, 15); color: #FFFFFF; }
-QPushButton#iconBtn {
-    background-color: transparent; color: #8B8B94; border: none;
-    font-size: 12.75pt; padding: 0px; border-radius: 6px;
-}
-QPushButton#iconBtn:hover { background-color: rgba(255, 255, 255, 20); color: #FFFFFF; }
+from .dashboard_widgets import ElideLabel, IconView
+from .icons import action_tile, icon
+from .radial import clamp_into, screen_bounds
+from .theme import theme
 
-QProgressBar { background-color: rgba(255, 255, 255, 15); border: none; border-radius: 1px; }
-QProgressBar::chunk { background-color: #FFB44D; border-radius: 1px; }
-"""
+CORRECTIONS = frozenset({"rephrase", "fix grammar"})    # tools that keep the text, so single changes can be shown
+MAX_COMPARED_WORDS = 3000
+
+
+def changed_words(before: str, after: str) -> tuple[list[tuple[int, int]], int] | None:
+    """Where `after` differs from `before`, as (start, end) places, and the number of changes.
+
+    None means that most of the text is new, so marking single words would not help.
+    """
+    old, new = before.split(), list(re.finditer(r"\S+", after))
+    if len(old) + len(new) > MAX_COMPARED_WORDS:
+        return None
+    matcher = SequenceMatcher(None, old, [word.group() for word in new], autojunk=False)
+    if matcher.ratio() < .4:
+        return None
+    changes = [code for code in matcher.get_opcodes() if code[0] != "equal"]
+    return [(new[code[3]].start(), new[code[4] - 1].end()) for code in changes if code[4] > code[3]], len(changes)
 
 
 class PreviewPopupCard(QWidget):
@@ -58,18 +42,18 @@ class PreviewPopupCard(QWidget):
     retry_requested = Signal()
     cancelled = Signal()  # user dismissed the card (x / Cancel / Esc)
 
-    WIDTH = 480
-    SHADOW_MARGIN = 20  # transparent margin that holds the drop shadow
-    PREVIEW_MIN_H, PREVIEW_MAX_H = 96, 240
+    CARD_WIDTH = 480
+    SHADOW_MARGIN = 24  # transparent margin that holds the drop shadow
+    WIDTH = CARD_WIDTH + 2 * SHADOW_MARGIN
+    PREVIEW_MIN_H, PREVIEW_MAX_H = 44, 240
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedWidth(self.WIDTH)
-        self.setStyleSheet(CARD_STYLE)
 
-        self._state = "idle"  # idle | custom | loading | result | error
+        self._state = "idle"  # idle | custom | loading | streaming | result | error
         self._anchor = QPoint()
         self._drag_offset: QPoint | None = None
         self._user_moved = False
@@ -78,100 +62,109 @@ class PreviewPopupCard(QWidget):
         self._fade.setDuration(140)
 
         self._build_ui()
+        self.setFocusPolicy(Qt.ClickFocus)
+        theme.changed.connect(self.update)
 
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._on_cancel)
         QShortcut(QKeySequence("Ctrl+Return"), self, activated=self._on_primary)
 
     # -- UI construction ---------------------------------------------------------
+    def _icon_button(self, name: str, label: str, action) -> QPushButton:
+        button = QPushButton()
+        button.setObjectName("iconButton")
+        button.setIcon(icon(name, "mut"))
+        button.setIconSize(QSize(18, 18))
+        button.setFixedSize(34, 34)
+        button.setToolTip(label)
+        button.setAccessibleName(label)
+        button.setCursor(Qt.PointingHandCursor)
+        button.clicked.connect(action)
+        return button
+
+    def _button(self, text: str, action, primary: bool = False) -> QPushButton:
+        button = QPushButton(text)
+        if primary:
+            button.setObjectName("primary")
+        button.setCursor(Qt.PointingHandCursor)
+        button.clicked.connect(action)
+        return button
+
     def _build_ui(self) -> None:
         m = self.SHADOW_MARGIN
         outer = QVBoxLayout(self)
         outer.setContentsMargins(m, m, m, m)
-
         self.card = QFrame()
-        self.card.setObjectName("card")
-        shadow = QGraphicsDropShadowEffect(self.card)
-        shadow.setBlurRadius(36)
-        shadow.setOffset(0, 10)
-        shadow.setColor(QColor(0, 0, 0, 150))
-        self.card.setGraphicsEffect(shadow)
+        self.card.setObjectName("popup")
         outer.addWidget(self.card)
 
         body = QVBoxLayout(self.card)
-        body.setContentsMargins(16, 12, 16, 14)
+        body.setContentsMargins(14, 12, 14, 12)
         body.setSpacing(10)
 
         header = QHBoxLayout()
-        header.setSpacing(6)
-        title_col = QVBoxLayout()
-        title_col.setSpacing(1)
-        self.title_label = QLabel("")
-        self.title_label.setObjectName("title")
-        self.status_label = QLabel("")
-        self.status_label.setObjectName("status")
-        title_col.addWidget(self.title_label)
-        title_col.addWidget(self.status_label)
-        header.addLayout(title_col)
-        header.addStretch()
-
-        self.close_btn = QPushButton()
-        self.close_btn.setIcon(icon("close", "#C8CABC"))
-        self.close_btn.setIconSize(QSize(16, 16))
-        self.close_btn.setObjectName("iconBtn")
-        self.close_btn.setFixedSize(26, 26)
-        self.close_btn.setCursor(Qt.PointingHandCursor)
-        self.close_btn.setToolTip("Close (Esc)")
-        self.close_btn.setAccessibleName("Close preview")
-        self.close_btn.clicked.connect(self._on_cancel)
-        header.addWidget(self.close_btn, 0, Qt.AlignTop)
+        header.setSpacing(10)
+        self.tile = IconView(action_tile("Custom"), 28)
+        header.addWidget(self.tile)
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        self.title_label = ElideLabel("", "h3")
+        self.status_label = ElideLabel("", "muted")
+        titles.addWidget(self.title_label)
+        titles.addWidget(self.status_label)
+        header.addLayout(titles, 1)
+        self.close_btn = self._icon_button("close", "Close (Esc)", self._on_cancel)
+        header.addWidget(self.close_btn)
         body.addLayout(header)
 
         self.progress = QProgressBar()
+        self.progress.setObjectName("waiting")
         self.progress.setRange(0, 0)  # indeterminate
         self.progress.setTextVisible(False)
         self.progress.setFixedHeight(3)
         body.addWidget(self.progress)
 
         self.prompt_input = QLineEdit()
-        self.prompt_input.setPlaceholderText("e.g. Convert to JSON, or make it witty")
+        self.prompt_input.setPlaceholderText("e.g. Make it shorter and more polite")
+        self.prompt_input.setAccessibleName("Your instruction")
         self.prompt_input.returnPressed.connect(self._on_submit_custom)
         body.addWidget(self.prompt_input)
 
         self.preview_box = QTextEdit()
+        self.preview_box.setObjectName("reading")
+        self.preview_box.setAcceptRichText(False)
+        self.preview_box.setTabChangesFocus(True)
+        self.preview_box.setAccessibleName("Result, you can edit it")
+        self.preview_box.document().setDocumentMargin(4)
+        self.preview_box.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         body.addWidget(self.preview_box)
 
         self.error_label = QLabel("")
         self.error_label.setObjectName("error")
+        self.error_label.setTextFormat(Qt.PlainText)
         self.error_label.setWordWrap(True)
         body.addWidget(self.error_label)
 
         footer = QHBoxLayout()
         footer.setSpacing(8)
-        self.hint_label = QLabel("")
-        self.hint_label.setObjectName("hint")
-        body.addWidget(self.hint_label)
+        self.again_btn = self._icon_button("refresh", "Try again", self.retry_requested.emit)
+        footer.addWidget(self.again_btn)
         footer.addStretch()
-
-        self.copy_btn = AppButton("Copy result")   # icon and text with an even gap
-        self.copy_btn.setIcon(icon("copy", "#DDDCD3"))
-        self.copy_btn.setIconSize(QSize(15, 15))
-        self.copy_btn.setObjectName("ghostBtn")
-        self.copy_btn.setCursor(Qt.PointingHandCursor)
-        self.copy_btn.clicked.connect(self._on_copy)
-        footer.addWidget(self.copy_btn)
-
-        self.cancel_btn = QPushButton("Cancel")
-        self.cancel_btn.setObjectName("ghostBtn")
-        self.cancel_btn.setCursor(Qt.PointingHandCursor)
-        self.cancel_btn.clicked.connect(self._on_cancel)
-        footer.addWidget(self.cancel_btn)
-
-        self.primary_btn = QPushButton("Replace")
-        self.primary_btn.setObjectName("primaryBtn")
-        self.primary_btn.setCursor(Qt.PointingHandCursor)
-        self.primary_btn.clicked.connect(self._on_primary)
-        footer.addWidget(self.primary_btn)
+        self.cancel_btn = self._button("Cancel", self._on_cancel)
+        self.copy_btn = self._button("Copy", self._on_copy)
+        self.primary_btn = self._button("Replace", self._on_primary, primary=True)
+        for button in (self.cancel_btn, self.copy_btn, self.primary_btn):
+            footer.addWidget(button)
         body.addLayout(footer)
+
+    def paintEvent(self, _event) -> None:
+        """A soft shadow, painted by hand: Qt's shadow effect redraws the card as a picture and blurs its text."""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 6 if theme.dark else 3))
+        box = QRectF(self.card.geometry())
+        for spread in range(1, 19):
+            painter.drawRoundedRect(box.adjusted(-spread, -spread + 5, spread, spread + 5), 13 + spread, 13 + spread)
 
     # -- states ------------------------------------------------------------------
     def _set_visible_parts(
@@ -181,39 +174,52 @@ class PreviewPopupCard(QWidget):
         prompt: bool = False,
         preview: bool = False,
         error: bool = False,
+        cancel: bool = False,
+        copy: bool = False,
         primary: bool = False,
     ) -> None:
-        self.progress.setVisible(progress)
-        self.prompt_input.setVisible(prompt)
-        self.preview_box.setVisible(preview)
-        self.error_label.setVisible(error)
-        self.primary_btn.setVisible(primary)
-        self.copy_btn.setVisible(preview)
+        for part, shown in (
+            (self.progress, progress), (self.prompt_input, prompt), (self.preview_box, preview),
+            (self.error_label, error), (self.cancel_btn, cancel), (self.copy_btn, copy),
+            (self.again_btn, copy), (self.primary_btn, primary),
+        ):
+            part.setVisible(shown)
+
+    def _set_title(self, name: str) -> None:
+        self.title_label.setText(name)
+        self.tile.picture = action_tile(name)
+        self.tile.update()
+
+    def _set_primary(self, text: str, tip: str = "", enabled: bool = True) -> None:
+        self.primary_btn.setText(text)
+        self.primary_btn.setToolTip(tip)
+        self.primary_btn.setEnabled(enabled)
 
     def show_custom_prompt_mode(self, anchor: QPoint) -> None:
         self._state = "custom"
-        self.title_label.setText("Custom instruction")
-        self.status_label.setText("Describe how the selected text should change")
+        self._set_title("Custom")
+        self.status_label.setText("Say what to do with the selected text")
         self.prompt_input.clear()
-        self.cancel_btn.setText("Close")
-        self.hint_label.setText("Enter to run")
-        self._set_visible_parts(prompt=True)
+        self._set_primary("Run")
+        self._set_visible_parts(prompt=True, primary=True)
         self._present(anchor, focus_input=True)
 
     def show_loading(self, anchor: QPoint, label: str) -> None:
         self._state = "loading"
-        self.title_label.setText(label)
-        self.status_label.setText("Waiting for the model\u2026")
-        self.preview_box.setReadOnly(False)
+        self._set_title(label)
+        self.status_label.setText("Waiting for the model")
         self.cancel_btn.setText("Cancel")
-        self.hint_label.setText("Esc to cancel")
-        self._set_visible_parts(progress=True)
+        self._set_visible_parts(progress=True, cancel=True)
         self._present(anchor)
+
+    def show_slow(self) -> None:
+        if self._state == "loading":
+            self.status_label.setText("The model may be loading. This can take a minute or two.")
 
     def show_thinking(self) -> None:
         """The model is reasoning before it writes (common with local reasoning models)."""
         if self._state == "loading":
-            self.status_label.setText("Thinking…")
+            self.status_label.setText("Thinking")
 
     def show_stream(self, text: str) -> None:
         """Show the reply as it is written. The card stays cancellable and cannot replace yet."""
@@ -221,62 +227,77 @@ class PreviewPopupCard(QWidget):
             return
         first = self._state == "loading"
         self._state = "streaming"
-        self.status_label.setText("Writing…")
-        self.hint_label.setText("Esc to cancel")
+        self.status_label.setText("Writing")
         self.preview_box.setReadOnly(True)
-        self.preview_box.setPlainText(text)
+        self._set_text(text)
         bar = self.preview_box.verticalScrollBar()
         bar.setValue(bar.maximum())  # follow the newest words
         before = self.preview_box.height()
-        self._fit_preview_height(grow_only=True)
-        self._set_visible_parts(progress=True, preview=True)
-        self.copy_btn.setVisible(False)
+        self._fit_preview_height(grow_only=not first)
+        self._set_visible_parts(progress=True, preview=True, cancel=True)
         if first or self.preview_box.height() != before:
             self._refit()
 
-    def show_result(self, text: str) -> None:
+    def show_result(self, text: str, source: str = "", latency_ms: int | None = None) -> None:
+        """`source` is the original text, given so that a correction can show what it changed."""
         self._state = "result"
-        self.status_label.setText("Review your result before applying")
         self.preview_box.setReadOnly(False)
-        self.preview_box.setPlainText(text)
+        self._set_text(text)
+        status = "Ready" if latency_ms is None else f"Ready in {latency_ms / 1000:.1f} s"
+        if source and self.title_label.text().strip().casefold() in CORRECTIONS:
+            found = changed_words(source, text)
+            if found:
+                self._mark(found[0])
+                status += f", {found[1]} change{'' if found[1] == 1 else 's'}" if found[1] else ", no changes needed"
+        self.status_label.setText(status)
         self._fit_preview_height()
-        self.cancel_btn.setText("Discard")
-        self.primary_btn.setText("Approve and replace")
-        self.primary_btn.setEnabled(True)
-        self.hint_label.setText("Ctrl+Enter to replace")
-        self._set_visible_parts(preview=True, primary=True)
+        self._set_primary("Replace", "Replace the selected text (Ctrl+Enter)")
+        self._set_visible_parts(preview=True, copy=True, primary=True)
         self._present(self._anchor)
 
     def show_replace_failed(self, reason="", retry=False) -> None:
         self._state = "result"
-        self.error_label.setText(reason or "Could not safely restore and verify the original selection. Use Copy result instead.")
+        self.status_label.setText("Not replaced")
+        self.error_label.setText(reason or "The original text changed or lost focus. Your result is safe: copy it instead.")
         self.error_label.show()
-        self.primary_btn.setEnabled(retry)
-        if retry:
-            self.primary_btn.setText("Try replace again")
-
-    def _on_copy(self) -> None:
-        if self._state == "result":
-            self.copied.emit(self.preview_box.toPlainText())
-            self.hide()
+        self._set_primary("Try Replace again" if retry else "Replace", enabled=retry)
+        self._refit()
 
     def show_error(self, message: str) -> None:
         self._state = "error"
-        self.status_label.setText("Couldn't finish")
+        self.status_label.setText("Could not finish")
         self.error_label.setText(message)
         self.cancel_btn.setText("Close")
-        self.primary_btn.setText("Retry")
-        self.primary_btn.setEnabled(True)
-        self.hint_label.setText("")
-        self._set_visible_parts(error=True, primary=True)
+        self._set_primary("Try again")
+        self._set_visible_parts(error=True, cancel=True, primary=True)
         self._present(self._anchor)
 
+    def _set_text(self, text: str) -> None:
+        self.preview_box.setExtraSelections([])
+        self.preview_box.setPlainText(text)
+
+    def _mark(self, places) -> None:
+        """Colour the changed words. This is only drawn on top: the text itself stays plain."""
+        marks = []
+        for start, end in places:
+            mark = QTextEdit.ExtraSelection()
+            mark.cursor = QTextCursor(self.preview_box.document())
+            mark.cursor.setPosition(start)
+            mark.cursor.setPosition(end, QTextCursor.KeepAnchor)
+            mark.format.setBackground(theme.color("mark"))
+            marks.append(mark)
+        self.preview_box.setExtraSelections(marks)
+
     def _fit_preview_height(self, grow_only: bool = False) -> None:
-        text_width = self.WIDTH - 2 * self.SHADOW_MARGIN - 32 - 26
-        doc = self.preview_box.document()
-        doc.setTextWidth(text_width)
-        height = int(doc.size().height()) + 28
-        height = max(self.PREVIEW_MIN_H, min(height, self.PREVIEW_MAX_H))
+        self.preview_box.ensurePolished()       # the reading font comes from the stylesheet
+        doc = self.preview_box.document().clone()
+        doc.setDefaultFont(self.preview_box.font())
+        doc.setTextWidth(self.CARD_WIDTH - 2 * 15 - 12)     # card margins, and room for the scroll bar
+        wanted, margin = math.ceil(doc.size().height()), doc.documentMargin()
+        if wanted > self.PREVIEW_MAX_H:         # it scrolls: end on a whole line, not in the middle of one
+            line = doc.documentLayout().blockBoundingRect(doc.begin()).height() / max(doc.begin().layout().lineCount(), 1)
+            wanted = int(margin + line * ((self.PREVIEW_MAX_H - margin) // line))
+        height = max(self.PREVIEW_MIN_H, wanted)
         if grow_only and self.preview_box.isVisible():
             height = max(height, self.preview_box.height())  # no jumping while words arrive
         self.preview_box.setFixedHeight(height)
@@ -301,11 +322,12 @@ class PreviewPopupCard(QWidget):
         if focus_input:
             self.activateWindow()
             self.prompt_input.setFocus()
+        elif first_show or not self.preview_box.hasFocus():
+            self.setFocus()     # otherwise Qt outlines the close button. Esc and Ctrl+Enter work from here
 
     def _refit(self) -> None:
-        layout = self.layout()
-        if layout is not None:
-            layout.activate()
+        self.card.layout().activate()       # the inner one first, or the card keeps its old, taller size
+        self.layout().activate()
         self.adjustSize()
         self._place()
 
@@ -327,6 +349,11 @@ class PreviewPopupCard(QWidget):
         self.move(clamp_into(bounds, x, y, w, h, margin=8 - m))
 
     # -- actions ---------------------------------------------------------------------
+    def _on_copy(self) -> None:
+        if self._state == "result":
+            self.copied.emit(self.preview_box.toPlainText())
+            self.hide()
+
     def _on_submit_custom(self) -> None:
         text = self.prompt_input.text().strip()
         if text:
@@ -335,7 +362,9 @@ class PreviewPopupCard(QWidget):
     def _on_primary(self) -> None:
         if not self.primary_btn.isEnabled():
             return
-        if self._state == "result":
+        if self._state == "custom":
+            self._on_submit_custom()
+        elif self._state == "result":
             final_text = self.preview_box.toPlainText()
             if final_text.strip():
                 self.approved.emit(final_text)
@@ -358,5 +387,3 @@ class PreviewPopupCard(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         self._drag_offset = None
-
-
