@@ -4,7 +4,7 @@ from pathlib import Path
 import time
 from typing import Callable
 
-from PySide6.QtCore import QFileSystemWatcher, QLockFile
+from PySide6.QtCore import QFileSystemWatcher, QLockFile, QTimer
 
 from .windows import allow_foreground_activation
 
@@ -16,6 +16,7 @@ class AppInstance:
         self.lock = QLockFile(str(directory / "flowwriter.lock"))
         self.lock.setStaleLockTime(0)
         self.watcher = QFileSystemWatcher()
+        self.timer = QTimer()
 
     def acquire(self) -> bool:
         """Return True if this launch owns the lock, or False after forwarding it."""
@@ -51,12 +52,16 @@ class AppInstance:
             activate()
 
         self.watcher.directoryChanged.connect(reopen)
+        # macOS does not always report a change in the folder, so look for it as well.
+        self.timer.timeout.connect(reopen)
+        self.timer.start(500)
         if not self.watcher.addPath(str(self.directory)):
             raise RuntimeError("Could not start the FlowWriter launch listener.")
         # A launch can arrive before the watcher has been installed.
         reopen()
 
     def close(self) -> None:
+        self.timer.stop()
         if self.watcher.directories():
             self.watcher.removePath(str(self.directory))
         self.lock.unlock()

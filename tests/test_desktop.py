@@ -41,6 +41,23 @@ def test_build_includes_windowed_executable_and_badge():
     assert target == "flowwriter/assets" and (Path(source) / "fonts" / "Inter.ttf").is_file()
 
 
+def test_a_second_launch_is_noticed_even_if_the_system_does_not_report_it(tmp_path):
+    from PySide6.QtCore import QCoreApplication
+    from flowwriter.instance import AppInstance
+    app = QCoreApplication.instance() or QCoreApplication([])
+    first, seen = AppInstance(tmp_path), []
+    assert first.acquire()
+    first.listen(lambda: seen.append(1))
+    first.watcher.removePath(str(tmp_path))         # as on macOS, where the report can be missing
+    first.activation.mkdir()
+    end = time.monotonic() + 5
+    while not seen and time.monotonic() < end:
+        app.processEvents()
+        time.sleep(.01)
+    assert seen == [1] and not first.activation.exists()
+    first.close()
+
+
 def test_second_launch_reopens_the_existing_dashboard(tmp_path):
     root = Path(__file__).resolve().parents[1]
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "FLOWWRITER_DATA_DIR": str(tmp_path),
