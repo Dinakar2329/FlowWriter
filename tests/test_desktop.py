@@ -58,10 +58,27 @@ def test_a_second_launch_is_noticed_even_if_the_system_does_not_report_it(tmp_pa
     first.close()
 
 
+def where_it_waits(process, log: Path) -> str:
+    """Stop a process that hangs and say where it was, newest call first."""
+    import re
+    import signal
+    if process.poll() is None and sys.platform != "win32":
+        process.send_signal(signal.SIGABRT)         # with PYTHONFAULTHANDLER it writes its stack first
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+    text = log.read_text(errors="replace")
+    stack = text.rpartition("Current thread")[2]
+    calls = re.findall(r'File "[^"]*?([^/\\"]+)", line (\d+) in (\S+)', stack)
+    return " < ".join(f"{name}:{line} {call}" for name, line, call in calls[:5]) or f"exit {process.poll()}, {text[-150:]!r}"
+
+
 def test_second_launch_reopens_the_existing_dashboard(tmp_path):
     root = Path(__file__).resolve().parents[1]
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "FLOWWRITER_DATA_DIR": str(tmp_path),
-           "FLOWWRITER_HISTORY_KEY": ""}
+           "FLOWWRITER_HISTORY_KEY": "", "PYTHONFAULTHANDLER": "1"}
+    logs = [tmp_path.parent / f"{tmp_path.name}-{name}.log" for name in ("first", "second")]     # a full pipe would stop a process
     script = dedent("""
         from PySide6.QtCore import QTimer
         from flowwriter import controller, vault
@@ -92,18 +109,25 @@ def test_second_launch_reopens_the_existing_dashboard(tmp_path):
         controller.Controller = TestController
         raise SystemExit(main())
     """)
-    with subprocess.Popen([sys.executable, "-c", script], cwd=root, env=env,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
+    with logs[0].open("w") as one, logs[1].open("w") as two, \
+            subprocess.Popen([sys.executable, "-c", script], cwd=root, env=env, stdout=one, stderr=one) as first:
         try:
             deadline = time.monotonic() + 30
             while not (tmp_path / "hidden").exists() and first.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.02)
-            assert first.poll() is None, first.stderr.read()
+            assert first.poll() is None, logs[0].read_text()
             assert (tmp_path / "hidden").exists()
-            second = subprocess.run([sys.executable, "-m", "flowwriter"], cwd=root, env=env,
-                                    capture_output=True, text=True, timeout=30)
-            assert second.returncode == 0, second.stderr
-            assert first.wait(timeout=30) == 0, first.stderr.read()
+            with subprocess.Popen([sys.executable, "-m", "flowwriter"], cwd=root, env=env, stdout=two, stderr=two) as second:
+                try:
+                    code = second.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    asked = (tmp_path / ".show-dashboard").exists()
+                    code = f"hangs; asked={asked}; second: {where_it_waits(second, logs[1])}; first: {where_it_waits(first, logs[0])}"
+                finally:
+                    if second.poll() is None:
+                        second.kill()
+            assert code == 0, code if isinstance(code, str) else logs[1].read_text()
+            assert first.wait(timeout=30) == 0, logs[0].read_text()
             assert (tmp_path / "reopened").read_text() == "unsaved draft"
         finally:
             if first.poll() is None:
