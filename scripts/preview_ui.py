@@ -21,7 +21,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication
 
-from flowwriter.dashboard import MainWindow, HistoryDialog
+from flowwriter.dashboard import MainWindow
 from flowwriter.dialogs import MessageBox
 from flowwriter.styles import configure_theme
 from flowwriter.storage import Store
@@ -53,10 +53,8 @@ def main():
     parser.add_argument("--empty", action="store_true")
     parser.add_argument("--insights-tab", choices=("usage", "writing"), default="usage")
     parser.add_argument("--open-app", type=int, default=None, help="Insights: open the Nth app in Writing sources")
-    parser.add_argument("--dialog", choices=("details", "delete"))
+    parser.add_argument("--dialog", choices=("delete",))
     args = parser.parse_args()
-    if args.empty and args.dialog == "details":
-        parser.error("A details preview needs synthetic history; omit --empty.")
     app = QApplication([])
     configure_theme(app)
     # Windows' offscreen platform does not enumerate installed fonts.
@@ -112,9 +110,7 @@ def main():
             sources.open_app((ranked + ([other] if other else []))[args.open_app])
             app.processEvents()
         preview_dialog = None
-        if args.dialog == "details":
-            preview_dialog = HistoryDialog(store.recent(limit=1)[0], window)
-        elif args.dialog == "delete":
+        if args.dialog == "delete":
             preview_dialog = MessageBox(MessageBox.Question, "Delete entry", "Delete this history entry?",
                                         MessageBox.Yes | MessageBox.No, window)
             preview_dialog.setDefaultButton(MessageBox.No)

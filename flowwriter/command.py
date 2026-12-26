@@ -2,22 +2,23 @@
 from __future__ import annotations
 
 import re
-from typing import Callable, NamedTuple
 
 from PySide6.QtCore import QEvent, QPoint, QPropertyAnimation, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QFontMetricsF, QIcon, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtGui import QCursor, QFontMetricsF, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
-    QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate, QTextEdit, QVBoxLayout, QWidget,
+    QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton,
+    QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from .dashboard_widgets import ElideLabel, IconView, ReadableText, ScrollFade, divider, icon_button, label
+from .dashboard_widgets import BottomFade, ElideLabel, IconView, divider, icon_button, label
 from .domain import SelectionContext
 from .glass import paint_shadow
 from .icons import action_tile, icon, tile
 from .insights import split_source
+from .lists import Row, RowList, RowPainter, lifted
 from .overlay import mark_changes, result_status
 from .radial import screen_bounds
+from .reading import PlainCopy, SummaryView
 from .theme import theme
 
 ABOUT = {
@@ -81,64 +82,6 @@ def tidy_summary(text: str) -> str:
     return "\n\n".join(parts)
 
 
-def lifted(strength: float) -> QColor:
-    """A quiet step up from the background."""
-    color = theme.color("ink")
-    color.setAlphaF(strength)
-    return color
-
-
-class Row(NamedTuple):
-    name: str
-    about: str = ""
-    picture: QIcon | None = None
-    hint: str = ""
-    run: Callable | None = None         # None makes the row a section heading
-
-
-class RowPainter(QStyledItemDelegate):
-    HEIGHT, HEADING = 38, 30
-
-    def sizeHint(self, _option, index):
-        return QSize(0, self.HEIGHT if index.data(Qt.UserRole).run else self.HEADING)
-
-    def paint(self, painter, option, index):
-        row, box = index.data(Qt.UserRole), QRectF(option.rect)
-        painter.save()
-        painter.setRenderHint(QPainter.Antialiasing)
-        if row.run is None:
-            painter.setFont(theme.font(12, 500))
-            painter.setPen(theme.color("mut"))
-            painter.drawText(box.adjusted(10, 6, -10, 0), Qt.AlignVCenter | Qt.TextSingleLine,
-                             painter.fontMetrics().elidedText(row.name, Qt.ElideRight, int(box.width()) - 20))
-            painter.restore()
-            return
-        if option.state & QStyle.State_Selected:
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(lifted(.11 if theme.dark else .08))
-            painter.drawRoundedRect(box, 10, 10)
-        row.picture.paint(painter, QRect(int(box.left()) + 8, int(box.top()) + 5, 28, 28))
-        left, right = box.left() + 48, box.right() - 12
-        painter.setPen(theme.color("mut"))
-        if row.hint:
-            painter.setFont(theme.font(12))
-            width = painter.fontMetrics().horizontalAdvance(row.hint) + 2
-            painter.drawText(QRectF(right - width, box.top(), width, box.height()), Qt.AlignVCenter | Qt.AlignRight, row.hint)
-            right -= width + 14
-        name_font = theme.font(14, 500)
-        painter.setFont(name_font)
-        name = painter.fontMetrics().elidedText(row.name, Qt.ElideRight, int(right - left))
-        painter.setPen(theme.color("ink"))
-        painter.drawText(QRectF(left, box.top(), right - left, box.height()), Qt.AlignVCenter | Qt.TextSingleLine, name)
-        left += painter.fontMetrics().horizontalAdvance(name) + 12
-        if right - left > 60:
-            painter.setFont(theme.font(14))
-            painter.setPen(theme.color("mut"))
-            painter.drawText(QRectF(left, box.top(), right - left, box.height()), Qt.AlignVCenter | Qt.TextSingleLine,
-                             painter.fontMetrics().elidedText(row.about, Qt.ElideRight, int(right - left)))
-        painter.restore()
-
-
 class KeyButton(QPushButton):
     """A text button in the bottom bar with the keys that do the same thing drawn after it."""
 
@@ -183,28 +126,6 @@ class KeyButton(QPushButton):
             x += wide + 4
 
 
-class BottomFade(ScrollFade):
-    """Fades the last lines of a scrolling area into the background, as a sign that there is more below."""
-
-    def __init__(self, area):
-        super().__init__(area.viewport())
-        self.area = area
-        area.viewport().installEventFilter(self)
-        area.verticalScrollBar().valueChanged.connect(self._place)
-        area.verticalScrollBar().rangeChanged.connect(self._place)
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Resize:
-            self._place()
-        return super().eventFilter(watched, event)
-
-    def _place(self, *_args):
-        view, bar = self.area.viewport(), self.area.verticalScrollBar()
-        self.setGeometry(0, view.height() - 28, view.width(), 28)
-        self.setVisible(bar.value() < bar.maximum())
-        self.raise_()
-
-
 class CommandWindow(QWidget):
     action_chosen = Signal(str, str)    # label, prompt
     page_requested = Signal(int)
@@ -216,7 +137,6 @@ class CommandWindow(QWidget):
     CARD = QSize(860, 560)
     MARGIN = 24                         # transparent edge that holds the shadow
     RADIUS = 14
-    READING_WIDTH = 620
 
     def __init__(self) -> None:
         super().__init__()
@@ -267,7 +187,8 @@ class CommandWindow(QWidget):
         body.addWidget(self.progress)
         body.addWidget(self.line)
         self.pages = QStackedWidget()
-        for page in (self._build_list(), self._build_split(), self._build_summary()):
+        self.summary_view = SummaryView()
+        for page in (self._build_list(), self._build_split(), self.summary_view):
             self.pages.addWidget(page)
         body.addWidget(self.pages, 1)
         self.error_label = label("", "error", True)
@@ -275,7 +196,7 @@ class CommandWindow(QWidget):
         body.addWidget(self.error_label)
         body.addWidget(divider())
         body.addWidget(self._build_footer())
-        self.fades = [BottomFade(area) for area in (self.list, self.original_box, self.preview_box, self.summary_area)]
+        self.fades = [BottomFade(area) for area in (self.list, self.original_box, self.preview_box, self.summary_view)]
 
     def _build_search(self) -> QWidget:
         page = QWidget()
@@ -335,14 +256,8 @@ class CommandWindow(QWidget):
         self.picked_app = label("", "muted")
         row.addWidget(self.picked_app)
         column.addWidget(self.picked)
-        self.list = QListWidget()
-        self.list.setObjectName("commands")
-        self.list.setItemDelegate(RowPainter(self.list))
-        self.list.setAccessibleName("Actions")
+        self.list = RowList(RowPainter, "Actions")
         self.list.setFocusPolicy(Qt.NoFocus)        # typing always stays in the search box
-        self.list.setMouseTracking(True)
-        self.list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
-        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.itemEntered.connect(lambda item: item.data(Qt.UserRole).run and self.list.setCurrentItem(item))
         self.list.itemClicked.connect(lambda item: self._run(item.data(Qt.UserRole)))
         self.list.currentItemChanged.connect(self._name_enter_key)
@@ -367,7 +282,7 @@ class CommandWindow(QWidget):
         row = QHBoxLayout(page)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        self.original_box = QTextEdit()
+        self.original_box = PlainCopy()
         self.original_box.setObjectName("original")
         self.original_box.setReadOnly(True)
         row.addLayout(self._text_area("Your text", self.original_box), 86)
@@ -375,31 +290,10 @@ class CommandWindow(QWidget):
         line.setObjectName("divider")
         line.setFixedWidth(1)
         row.addWidget(line)
-        self.preview_box = QTextEdit()
+        self.preview_box = PlainCopy()
         self.preview_box.setObjectName("reading")
         row.addLayout(self._text_area("Result", self.preview_box), 100)
         return page
-
-    def _build_summary(self) -> QWidget:
-        self.summary_area = QScrollArea()
-        self.summary_area.setWidgetResizable(True)
-        self.summary_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        page = QWidget()
-        page.setObjectName("page")
-        side = QHBoxLayout(page)
-        side.setContentsMargins(24, 20, 24, 20)
-        side.addStretch(1)
-        holder = QWidget()
-        holder.setMaximumWidth(self.READING_WIDTH)
-        self.summary_rows = QVBoxLayout(holder)
-        self.summary_rows.setContentsMargins(0, 0, 0, 0)
-        self.summary_rows.setSpacing(0)
-        self.summary_rows.addStretch(1)
-        side.addWidget(holder, 100)
-        side.addStretch(1)
-        self.summary_area.setWidget(page)
-        self._summary_shown: list[tuple[str, str]] = []
-        return self.summary_area
 
     def _build_footer(self) -> QWidget:
         bar = QWidget()
@@ -473,19 +367,10 @@ class CommandWindow(QWidget):
         self._rows = []
         for heading, rows in (("Actions", actions), ("Go to", places), ("Your instruction", own)):
             if rows:
-                self._rows += [Row(heading), *rows]
+                self._rows += [Row(heading, heading=True), *rows]
         if not self._rows:
-            self._rows = [Row("Nothing found. Select text first to run your own instruction on it.")]
-        self.list.clear()
-        for row in self._rows:
-            item = QListWidgetItem()
-            item.setData(Qt.UserRole, row)
-            item.setData(Qt.AccessibleTextRole, f"{row.name}. {row.about}" if row.run else row.name)
-            if row.run is None:
-                item.setFlags(Qt.NoItemFlags)
-            elif len(row.name) > 60:
-                item.setToolTip(row.name)
-            self.list.addItem(item)
+            self._rows = [Row("Nothing found. Select text first to run your own instruction on it.", heading=True)]
+        self.list.fill(self._rows)
         self._move(1, start=-1)
 
     def _move(self, by: int, start: int | None = None) -> None:
@@ -584,7 +469,7 @@ class CommandWindow(QWidget):
         self.status_label.setText("Writing")
         self.preview_box.setReadOnly(True)
         self._set_text(text)
-        area = self.summary_area if self._page == 2 else self.preview_box
+        area = self.summary_view if self._page == 2 else self.preview_box
         area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
 
     def show_result(self, text: str, source: str = "", latency_ms: int | None = None) -> None:
@@ -631,7 +516,7 @@ class CommandWindow(QWidget):
     def _set_text(self, text: str) -> None:
         self._text, self._places = text, []
         if self._page == 2:
-            self._show_summary(text)
+            self.summary_view.show_rows(parse_summary(text) or ([("point", text.strip())] if text.strip() else []))
         else:
             self.preview_box.setExtraSelections([])
             self.preview_box.setPlainText(text)
@@ -640,55 +525,8 @@ class CommandWindow(QWidget):
         mark_changes(self.preview_box, self._places if self.show_changes.isChecked() else [])
 
     def _scroll_to_top(self) -> None:
-        for area in (self.preview_box, self.original_box, self.summary_area):
+        for area in (self.preview_box, self.original_box, self.summary_view):
             area.verticalScrollBar().setValue(0)
-
-    def _show_summary(self, text: str) -> None:
-        """Show the summary, keeping the rows that did not change so it does not flicker while it is written."""
-        rows = parse_summary(text) or ([("point", text.strip())] if text.strip() else [])
-        same = 0
-        while same < min(len(rows), len(self._summary_shown)) and rows[same] == self._summary_shown[same]:
-            same += 1
-        if same < len(rows) and same < len(self._summary_shown) and rows[same][0] == self._summary_shown[same][0]:
-            self.summary_rows.itemAt(same).widget().findChild(QLabel).setText(rows[same][1])    # this line is growing
-            same += 1
-        while len(self._summary_shown) > same:
-            old = self.summary_rows.takeAt(len(self._summary_shown) - 1).widget()
-            old.hide()
-            old.deleteLater()
-            self._summary_shown.pop()
-        for index in range(same, len(rows)):
-            self.summary_rows.insertWidget(index, self._summary_row(*rows[index]))
-            self._summary_shown.append(rows[index])
-        self._summary_shown = list(rows)
-
-    def _summary_row(self, kind: str, text: str) -> QWidget:
-        holder = QWidget()
-        column = QVBoxLayout(holder)
-        column.setContentsMargins(0, 18 if kind == "heading" else 0, 0, 0)
-        column.setSpacing(0)
-        if kind == "heading":
-            column.addWidget(label(text, "eyebrow"))
-            column.addSpacing(6)
-            return holder
-        words = ReadableText(text)
-        words.setObjectName("lead" if kind == "lead" else "point")
-        if kind == "lead":
-            column.addWidget(words)
-            return holder
-        column.addWidget(divider())
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 9, 0, 9)
-        row.setSpacing(12)
-        if kind == "need":
-            mark = QVBoxLayout()
-            mark.setContentsMargins(0, 3, 0, 0)     # level with the first line
-            mark.addWidget(IconView(icon("circle", "mut"), 18))
-            mark.addStretch()
-            row.addLayout(mark)
-        row.addWidget(words, 1)
-        column.addLayout(row)
-        return holder
 
     # -- leaving -------------------------------------------------------------------
     def _copy(self) -> None:

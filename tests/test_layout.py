@@ -42,6 +42,7 @@ def every_page(window, app):
                 flush_ui(app)
                 faults += [f"{name} tab {tab}: {fault}" for fault in layout_faults(window)]
             window.insights_panel.tabs.setCurrentIndex(0)
+            flush_ui(app)
         faults += [f"{name}: {fault}" for fault in layout_faults(window)]
     return faults
 
@@ -70,25 +71,25 @@ def test_empty_app_and_warnings_fit_the_smallest_window(dashboard, qt_app):
 
 
 @pytest.mark.parametrize("width", [920, 1180])
-def test_the_action_list_never_cuts_a_row_in_half(filled, qt_app, width):
+def test_the_action_list_shows_every_row_whole(filled, qt_app, width):
     filled.resize(width, 700)
     filled.navigate(3)
     flush_ui(qt_app)
     area = filled.action_list
-    assert area.viewport().height() % filled.ACTION_ROW == 0
-    assert {area.visualItemRect(area.item(i)).height() for i in range(area.count())} == {filled.ACTION_ROW}
-    assert area.verticalScrollBar().maximum() == 0 or width == 920
+    assert area.count() == 15 and area.verticalScrollBar().maximum() == 0        # 13 actions and two headings
+    assert area.viewport().height() >= area.visualItemRect(area.item(area.count() - 1)).bottom()
 
 
-def test_history_details_fit(filled, qt_app):
-    from flowwriter.dashboard import HistoryDialog
+def test_every_history_entry_fits(filled, qt_app):
+    filled.resize(920, 620)
+    filled.navigate(1)
+    assert layout_faults(filled) == []
     for record in filled.store.recent()[:4]:
-        dialog = HistoryDialog(record, filled)
-        dialog.show()
+        filled.open_in_history(record)
         flush_ui(qt_app)
-        assert layout_faults(dialog) == []
-        dialog.hide()
-        dialog.deleteLater()
+        flush_ui(qt_app)
+        assert filled.history_detail.isVisible()
+        assert layout_faults(filled) == []
 
 
 def test_the_checker_really_finds_faults(dashboard, qt_app):

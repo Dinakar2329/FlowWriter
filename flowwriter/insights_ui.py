@@ -7,13 +7,14 @@ import sqlite3
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPen, QPainter
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QTabBar, QStackedWidget,
+    QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QTabBar,
     QProgressBar, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QStyledItemDelegate, QStyle,
 )
 
-from .dashboard_widgets import ElideLabel, label, surface, button, divider
+from .dashboard_widgets import ElideLabel, label, surface, button, divider, page_heading
 from .insights import UsageSummary, ranked_counts
+from .labels import status_label
 from .sources_ui import SourcesCard
 from .theme import theme
 
@@ -25,7 +26,7 @@ class RankedUsage(QWidget):
         super().__init__()
         self.body = QVBoxLayout(self)
         self.body.setContentsMargins(0, 0, 0, 0)
-        self.body.setSpacing(18)
+        self.body.setSpacing(16)
 
     def set_counts(self, counts):
         while self.body.count():
@@ -34,7 +35,9 @@ class RankedUsage(QWidget):
         if not total:
             self.body.addWidget(label("Your saved activity will appear here.", "muted", True))
             return
-        for name, count in ranked_counts(counts):
+        ranked = ranked_counts(counts)
+        largest = max(count for _name, count in ranked)
+        for name, count in ranked:
             row = QWidget()
             content = QVBoxLayout(row)
             content.setContentsMargins(0, 0, 0, 0)
@@ -43,11 +46,11 @@ class RankedUsage(QWidget):
             title = ElideLabel(name)
             title.setAccessibleName(name)
             heading.addWidget(title, 1)
-            heading.addWidget(label(f"{count:,} ({count / total:.0%})", "muted"))
+            heading.addWidget(label(f"{count:,}, {count / total:.0%}", "muted"))
             content.addLayout(heading)
             bar = QProgressBar()
             bar.setObjectName("usageBar")
-            bar.setRange(0, total)
+            bar.setRange(0, largest)        # the longest bar is the most used; the text gives the share
             bar.setValue(count)
             bar.setTextVisible(False)
             bar.setFixedHeight(8)
@@ -70,41 +73,23 @@ class CalendarCell(QStyledItemDelegate):
         painter.restore()
 
 
-class Swatch(QWidget):
-    def __init__(self, role):
-        super().__init__()
-        self.role = role
-        self.setFixedSize(12, 12)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(theme.color(self.role))
-        painter.drawRoundedRect(self.rect(), 2, 2)
-        painter.end()
-
-
 class ActivityCalendar(QWidget):
-    """26 weeks of daily counts, with native keyboard and accessible cell names."""
+    """26 weeks of daily counts in square cells, with native keyboard use and accessible cell names."""
+
+    WEEKS, LARGEST = 26, 22
 
     def __init__(self):
         super().__init__()
         body = QVBoxLayout(self)
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(12)
-        self.range_label = label("", "muted")
-        body.addWidget(self.range_label)
-        self.grid = QTableWidget(7, 26)
+        body.setSpacing(8)
+        self.grid = QTableWidget(7, self.WEEKS)
         self.grid.setObjectName("calendar")
         self.grid.setItemDelegate(CalendarCell(self.grid))
-        self.grid.horizontalHeader().hide()
-        self.grid.verticalHeader().hide()
-        self.grid.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.grid.horizontalHeader().setMinimumSectionSize(8)
-        self.grid.verticalHeader().setMinimumSectionSize(18)
-        self.grid.verticalHeader().setDefaultSectionSize(22)
-        self.grid.setFixedHeight(156)
+        for header in (self.grid.horizontalHeader(), self.grid.verticalHeader()):
+            header.hide()
+            header.setMinimumSectionSize(6)
+            header.setSectionResizeMode(QHeaderView.Fixed)
         self.grid.setShowGrid(False)
         self.grid.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.grid.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -112,31 +97,21 @@ class ActivityCalendar(QWidget):
         self.grid.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.grid.setAccessibleName("Daily transformations. Use arrow keys to inspect dates.")
         self.grid.currentCellChanged.connect(self._select_day)
-        calendar_row = QHBoxLayout()
-        days = QVBoxLayout()
-        days.setSpacing(0)
-        for day in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"):
-            item = label(day, "muted")
-            item.setFixedHeight(22)
-            days.addWidget(item)
-        calendar_row.addLayout(days)
-        calendar_row.addWidget(self.grid, 1)
-        body.addLayout(calendar_row)
+        body.addWidget(self.grid)
         self.selected_day = label("", "muted", True)
         body.addWidget(self.selected_day)
-        legend = QHBoxLayout()
-        legend.addWidget(label("Daily totals", "muted"))
-        for level, caption in enumerate(("0", "1", "2–3", "4–7", "8+")):
-            legend.addWidget(Swatch(f"heat{level}"))
-            legend.addWidget(label(caption, "muted"))
-        legend.addStretch()
-        body.addLayout(legend)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        size = max(8, min(self.LARGEST, (self.width() - 2) // self.WEEKS))
+        self.grid.horizontalHeader().setDefaultSectionSize(size)
+        self.grid.verticalHeader().setDefaultSectionSize(size)
+        self.grid.setFixedHeight(size * 7 + 2)
 
     def set_summary(self, summary):
         today = summary.today
         start = today - timedelta(days=today.weekday() + 25 * 7)
-        self.range_label.setText(f"{start:%b %d, %Y} – {today:%b %d, %Y}")
-        for column in range(26):
+        for column in range(self.WEEKS):
             for row in range(7):
                 day = start + timedelta(days=column * 7 + row)
                 count = summary.days.get(day, 0)
@@ -161,6 +136,8 @@ class ActivityCalendar(QWidget):
 class InsightsPanel(QWidget):
     """Composes metrics and charts; aggregates bounded storage batches on demand."""
 
+    READY = "Saved activity, all time."
+
     def __init__(self, store):
         super().__init__()
         self.store = store
@@ -170,100 +147,98 @@ class InsightsPanel(QWidget):
         self._timer.timeout.connect(self._next_batch)
         body = QVBoxLayout(self)
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(24)
-        heading = QHBoxLayout()
-        heading.addWidget(label("Insights", "h1"))
-        heading.addStretch()
+        body.setSpacing(18)
         refresh = button("Refresh", icon_name="reuse")
         refresh.clicked.connect(self.refresh)
-        heading.addWidget(refresh)
-        body.addLayout(heading)
+        self.status = label(self.READY, "muted", True)
+        body.addLayout(page_heading("Insights", self.status, refresh))
+        tabs = QVBoxLayout()
+        tabs.setSpacing(0)
         self.tabs = QTabBar()
         self.tabs.setExpanding(False)
         self.tabs.setDrawBase(False)
         self.tabs.addTab("Your usage")
         self.tabs.addTab("Your writing")
-        body.addWidget(self.tabs)
-        body.addWidget(divider())
-        self.status = label("Saved activity, all time. Calendar shows the last 26 weeks.", "muted", True)
-        body.addWidget(self.status)
-        self.pages = QStackedWidget()
-        self.tabs.currentChanged.connect(self.pages.setCurrentIndex)
-        body.addWidget(self.pages)
-        usage = QWidget()
+        tabs.addWidget(self.tabs)
+        tabs.addWidget(divider())
+        body.addLayout(tabs)
+        usage, writing = QWidget(), QWidget()       # not a QStackedWidget: that makes both tabs as tall as the taller one
+        self.tabs.currentChanged.connect(lambda index: (usage.setVisible(index == 0), writing.setVisible(index == 1)))
+        body.addWidget(usage)
+        body.addWidget(writing)
+        writing.hide()
         usage_body = QVBoxLayout(usage)
         usage_body.setContentsMargins(0, 0, 0, 0)
-        usage_body.setSpacing(22)
+        usage_body.setSpacing(14)
         self.metrics_row = QBoxLayout(QBoxLayout.LeftToRight)
-        self.metrics_row.setSpacing(18)
+        self.metrics_row.setSpacing(14)
         self.metrics = {}
         self.metric_captions = {}
-        for key, title, caption in (
-            ("words", "Words generated", "Words in saved output, including discarded results"),
-            ("completed", "Transformations", "Completed generations in saved history"),
-            ("used", "Results used", "Copied or applied to the original selection"),
+        for key, caption, detail in (
+            ("words", "Words generated", "Words in saved results, including ones you discarded"),
+            ("completed", "Transformations", "Finished requests in your saved history"),
+            ("used", "Results used", ""),
         ):
-            card, content = surface(20, muted=True)
+            card, content = surface(18)
+            content.setSpacing(2)
             value = label("—", "insightValue")
             self.metrics[key] = value
             content.addWidget(value)
-            content.addWidget(label(title, "eyebrow"))
-            content.addSpacing(8)
-            content.addWidget(divider())
-            caption_label = label(caption, "muted", True)
-            self.metric_captions[key] = caption_label
-            content.addWidget(caption_label)
+            self.metric_captions[key] = label(caption, "muted", True)
+            content.addWidget(self.metric_captions[key])
             content.addStretch()
+            card.setToolTip(detail)
             self.metrics_row.addWidget(card, 1)
         usage_body.addLayout(self.metrics_row)
         self.charts_row = QBoxLayout(QBoxLayout.LeftToRight)
-        self.charts_row.setSpacing(22)
-        source_card, source = surface(20, muted=True)
-        source.addWidget(label("Writing sources", "h2"))
+        self.charts_row.setSpacing(14)
+        source_card, source = surface(18)
+        source.setSpacing(3)
+        source.addWidget(label("Where you write", "h2"))
         self.source_count = label("", "muted", True)
         source.addWidget(self.source_count)
-        source.addSpacing(12)
+        source.addSpacing(6)
         self.sources = SourcesCard()
         source.addWidget(self.sources)
         source.addStretch()
         self.charts_row.addWidget(source_card, 1)
-        streak_card, streak = surface(20, muted=True)
+        streak_card, streak = surface(18)
+        streak.setSpacing(3)
         self.streak_title = label("Your writing streak", "h2")
         streak.addWidget(self.streak_title)
         self.longest = label("", "muted", True)
         streak.addWidget(self.longest)
-        streak.addSpacing(12)
+        streak.addSpacing(8)
         self.calendar = ActivityCalendar()
         streak.addWidget(self.calendar)
         streak.addStretch()
         self.charts_row.addWidget(streak_card, 1)
         usage_body.addLayout(self.charts_row)
-        self.pages.addWidget(usage)
-        writing = QWidget()
-        writing_body = QVBoxLayout(writing)
-        writing_body.setContentsMargins(0, 0, 0, 0)
-        writing_body.setSpacing(22)
+        self.writing_row = QBoxLayout(QBoxLayout.LeftToRight, writing)
+        self.writing_row.setContentsMargins(0, 0, 0, 0)
+        self.writing_row.setSpacing(14)
         for title, caption, attr in (
-            ("Your most-used actions", "Completed generations, grouped by the saved action name.", "actions"),
-            ("What happened to your results", "All saved requests, including failed and cancelled attempts.", "outcomes"),
+            ("Most-used actions", "Finished requests", "actions"),
+            ("What happened to your results", "All requests, including failed and cancelled ones", "outcomes"),
         ):
-            card, content = surface(22, muted=True)
+            card, content = surface(18)
+            content.setSpacing(3)
             content.addWidget(label(title, "h2"))
             content.addWidget(label(caption, "muted", True))
-            content.addSpacing(14)
+            content.addSpacing(10)
             chart = RankedUsage()
             setattr(self, attr, chart)
             content.addWidget(chart)
-            writing_body.addWidget(card)
-        self.pages.addWidget(writing)
+            content.addStretch()
+            self.writing_row.addWidget(card, 1)
         self.note = label("", "muted", True)
         body.addWidget(self.note)
+        body.addStretch(1)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        direction = QBoxLayout.LeftToRight if self.width() >= 860 else QBoxLayout.TopToBottom
-        self.charts_row.setDirection(direction)
-        self.metrics_row.setDirection(QBoxLayout.LeftToRight if self.width() >= 700 else QBoxLayout.TopToBottom)
+        for row, width in ((self.charts_row, 780), (self.writing_row, 600), (self.metrics_row, 520)):
+            row.setDirection(QBoxLayout.LeftToRight if self.width() >= width else QBoxLayout.TopToBottom)
 
     def refresh(self):
         self._timer.stop()
@@ -298,21 +273,20 @@ class InsightsPanel(QWidget):
         self.metrics["words"].setText(f"{summary.words:,}" if summary.unreadable < summary.completed or not summary.completed else "—")
         self.metrics["completed"].setText(f"{summary.completed:,}")
         self.metrics["used"].setText(f"{summary.used_percent:.0f}%")
-        self.metric_captions["used"].setText(f"{summary.used:,} of {summary.completed:,} results copied or applied")
+        self.metric_captions["used"].setText(f"Results used, {summary.used:,} of {summary.completed:,}")
         self.metrics["used"].setToolTip(f"{summary.used:,} of {summary.completed:,} completed results were copied or applied.")
         apps = len(summary.apps)
         self.source_count.setText(f"{apps} app{'s' if apps != 1 else ''}. Select one to see details." if apps else "Grouped by app")
         self.sources.set_summary(summary)
         self.actions.set_counts(summary.actions)
-        names = {"generated": "Generated", "replaced": "Applied to source", "copied": "Copied",
-                 "rejected": "Discarded", "failed": "Failed", "cancelled": "Cancelled"}
-        self.outcomes.set_counts({names.get(key, key): value for key, value in summary.outcomes.items()})
+        self.outcomes.set_counts({status_label(key): value for key, value in summary.outcomes.items()})
         days = summary.current_streak
         self.streak_title.setText(f"{days} day{'s' if days != 1 else ''} in a row")
         longest = summary.longest_streak
-        self.longest.setText(f"Longest streak: {longest} day{'s' if longest != 1 else ''}. Current streak may end yesterday.")
+        self.longest.setText("The last 26 weeks. Stronger blue means more writing. "
+                             f"Your longest streak is {longest} day{'s' if longest != 1 else ''}.")
         self.calendar.set_summary(summary)
-        self.status.setText("Saved activity, all time. Calendar shows the last 26 weeks.")
+        self.status.setText(self.READY)
         note = "Based on saved history on this device. Private or unsaved activity is excluded. Word counts use whitespace-separated output."
         if summary.unreadable:
             note += f" {summary.unreadable:,} completed records could not be unlocked; word and source totals cover readable records only."

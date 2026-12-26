@@ -123,13 +123,13 @@ def statuses(store):
 def test_selection_request_streams_then_shows_a_result_to_review(parts):
     controller, client, _selection, store = parts
 
+    finish = threading.Event()
+
     def script(on_delta, on_thinking, cancel):
         on_thinking()
-        time.sleep(0.05)
         on_delta("Result")
-        time.sleep(0.06)
+        finish.wait(5)          # stay in the writing state until it has been checked
         on_delta("Result text")
-        time.sleep(0.05)
         return "Result text"
 
     client.script = script
@@ -138,6 +138,7 @@ def test_selection_request_streams_then_shows_a_result_to_review(parts):
     assert controller.card.preview_box.toPlainText().startswith("Result")
     assert controller.card.preview_box.isReadOnly()              # cannot be edited while it is written
     assert not controller.card.primary_btn.isVisible()           # and cannot be replaced yet
+    finish.set()
     wait_until(lambda: controller.card._state == "result")
     assert controller.card.preview_box.toPlainText() == "Result text"
     assert not controller.card.preview_box.isReadOnly()
@@ -472,10 +473,11 @@ def test_keep_alive_rechecks_opted_in_provider_while_dashboard_is_hidden(parts):
     profile = store.active_profile()
     opted_in = replace(profile, id="other", name="Another local model", model="other-model", keep_alive=True)
     calls = []
+    available = threading.Event()
 
     def ping(p, key, cancel):
         calls.append((p.id, key))
-        if len(calls) == 1:
+        if not available.is_set():          # keeps failing until the message has been seen
             raise ProviderError("Model unavailable.", "connection")
 
     client.keep_alive = ping
@@ -485,9 +487,10 @@ def test_keep_alive_rechecks_opted_in_provider_while_dashboard_is_hidden(parts):
     store.save_profile(opted_in)
     dashboard.provider_changed.emit(opted_in.id)
     dashboard.navigate(4)
-    dashboard.provider_picker.setCurrentIndex(dashboard.provider_picker.findData(opted_in.id))
+    assert dashboard.provider_list.select(opted_in.id)
     wait_until(lambda: "Model unavailable" in dashboard.keep_alive_status.text())
     dashboard.close()
+    available.set()
     wait_until(lambda: "Model responded" in dashboard.keep_alive_status.text())
     assert not dashboard.isVisible() and len(calls) >= 2
     assert set(calls) == {("other", "local-key")}

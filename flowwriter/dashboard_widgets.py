@@ -1,12 +1,12 @@
 """Presentation-only pieces composed by the desktop dashboard."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QPointF, QRectF, QSize, Signal, QRect, QEvent
+from PySide6.QtCore import Qt, QPointF, QRectF, QSize, Signal, QRect, QEvent, QTimer
 from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient,
                           QTextDocument, QTextCursor, QTextBlockFormat, QPalette, QAbstractTextDocumentLayout)
 from PySide6.QtWidgets import (QComboBox, QFrame, QLabel, QPushButton, QHBoxLayout,
-                              QVBoxLayout, QWidget, QScrollArea, QSizePolicy, QStyledItemDelegate,
-                              QStyle, QStyleOptionButton, QStylePainter)
+                              QVBoxLayout, QWidget, QScrollArea, QSizePolicy,
+                              QStyle, QStyleOptionButton, QStylePainter, QSplitter, QSplitterHandle)
 
 from .icons import action_tile, icon
 from .insights import split_source
@@ -56,7 +56,7 @@ class ElideLabel(QLabel):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setPen(self.palette().color(self.foregroundRole()))
-        painter.drawText(self.contentsRect(), Qt.AlignVCenter | Qt.AlignLeft | Qt.TextSingleLine, self._shown())
+        painter.drawText(self.contentsRect(), self.alignment().value | Qt.TextSingleLine.value, self._shown())
         painter.end()
 
 
@@ -162,6 +162,61 @@ def divider():
     return line
 
 
+def page_heading(title, sub, *controls):
+    """The page name and what it is for, with the page's own buttons at the right."""
+    row = QHBoxLayout()
+    row.setSpacing(10)
+    text = QVBoxLayout()
+    text.setSpacing(3)
+    text.addWidget(label(title, "h1"))
+    text.addWidget(label(sub, "muted", True) if isinstance(sub, str) else sub)
+    row.addLayout(text, 1)
+    for control in controls:
+        row.addWidget(control, 0, Qt.AlignTop)
+    return row
+
+
+def option_row(title, detail, control):
+    """One setting: its name, a short explanation, and the control for it. Pass a label for text that changes."""
+    row = QWidget()
+    line = QHBoxLayout(row)
+    line.setContentsMargins(16, 10, 14, 10)
+    line.setSpacing(16)
+    text = QVBoxLayout()
+    text.setSpacing(1)
+    text.addWidget(label(title, "h3", True) if isinstance(title, str) else title)
+    if detail:
+        text.addWidget(label(detail, "muted", True) if isinstance(detail, str) else detail)
+    line.addLayout(text, 1)
+    row.setMinimumHeight(52)
+    if isinstance(title, str) and not control.accessibleName():
+        control.setAccessibleName(title)
+    line.addWidget(control, 0, Qt.AlignVCenter)
+    return row
+
+
+def options_card(*rows):
+    card, body = surface(0)
+    body.setSpacing(0)
+    for i, row in enumerate(rows):
+        if i:
+            body.addWidget(divider())
+        body.addWidget(row)
+    return card
+
+
+def keycaps(*keys):
+    """Keys drawn as small caps, for example Ctrl and Enter."""
+    holder = QWidget()
+    row = QHBoxLayout(holder)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(5)
+    for key in keys:
+        row.addWidget(label(key, "key"))
+    holder.setAccessibleName(" + ".join(keys))
+    return holder
+
+
 class ScrollFade(QWidget):
     def __init__(self, parent, top=False, color="win"):
         super().__init__(parent)
@@ -180,6 +235,28 @@ class ScrollFade(QWidget):
         gradient.setColorAt(1, clear if self.top else solid)
         painter.fillRect(self.rect(), gradient)
         painter.end()
+
+
+class BottomFade(ScrollFade):
+    """Fades the last lines of a scrolling area into the background, as a sign that there is more below."""
+
+    def __init__(self, area, color="win"):
+        super().__init__(area.viewport(), color=color)
+        self.area = area
+        area.viewport().installEventFilter(self)
+        area.verticalScrollBar().valueChanged.connect(self._place)
+        area.verticalScrollBar().rangeChanged.connect(self._place)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Resize:
+            self._place()
+        return super().eventFilter(watched, event)
+
+    def _place(self, *_args):
+        view, bar = self.area.viewport(), self.area.verticalScrollBar()
+        self.setGeometry(0, view.height() - 28, view.width(), 28)
+        self.setVisible(bar.value() < bar.maximum())
+        self.raise_()
 
 
 class SoftScrollArea(QScrollArea):
@@ -209,80 +286,54 @@ class SoftScrollArea(QScrollArea):
         self.bottom_fade.raise_()
 
 
-def page_numbers(current, total, span=1):
-    """Page buttons to show: first, last, and `span` pages around the current one.
+class PaneHandle(QSplitterHandle):
+    """The edge between two panes: a thin line, blue while it can be dragged."""
 
-    Gaps are returned as None so the caller can draw an ellipsis. `current` is
-    zero-based; the returned numbers are too.
-    """
-    if total <= 0:
-        return []
-    keep = {0, total - 1, *range(max(0, current - span), min(total, current + span + 1))}
-    shown, previous = [], None
-    for page in sorted(keep):
-        if previous is not None and page - previous > 1:
-            shown.append(None)
-        shown.append(page)
-        previous = page
-    return shown
+    def __init__(self, splitter):
+        super().__init__(Qt.Horizontal, splitter)
+        self.setAttribute(Qt.WA_Hover)
+        self.setToolTip("Drag to resize")
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        active = self.underMouse()
+        if active or self.splitter().line:
+            painter.fillRect(QRect(self.width() // 2 - active, 0, 1 + active, self.height()), theme.color("acc" if active else "line"))
 
 
-class Pager(QWidget):
-    """Compact 'Showing 1–10 of 87' bar with previous/next and numbered pages."""
+class PaneSplitter(QSplitter):
+    """Two panes side by side that the user can resize. The width of one of them is remembered."""
 
-    page_requested = Signal(int)
+    def __init__(self, store, name, line=True, gap=9):
+        super().__init__(Qt.Horizontal)
+        self.line = line                # draw the edge even when the pointer is not on it
+        self._store, self._name = store, "pane_width:" + name
+        self.setChildrenCollapsible(False)
+        self.setHandleWidth(gap)
+        self.splitterMoved.connect(self._keep)
+        self._later = QTimer(self)
+        self._later.setSingleShot(True)
+        self._later.setInterval(400)    # once the dragging has stopped
+        self._later.timeout.connect(lambda: self._store.set_pref(self._name, str(self.sizes()[0])))
 
-    def __init__(self):
-        super().__init__()
-        row = QHBoxLayout(self)
-        row.setContentsMargins(14, 4, 10, 6)
-        row.setSpacing(4)
-        self.summary = label("", "muted")
-        row.addWidget(self.summary, 1)
-        self.buttons = QHBoxLayout()
-        self.buttons.setSpacing(2)
-        row.addLayout(self.buttons)
+    def createHandle(self):
+        return PaneHandle(self)
 
-    def _control(self, text, tooltip, target, *, current=False, enabled=True, icon_name=None):
-        item = QPushButton(text)
-        item.setObjectName("pageActive" if current else "pageButton")
-        item.setCursor(Qt.PointingHandCursor)
-        item.setAccessibleName(tooltip)
-        item.setToolTip(tooltip)
-        item.setEnabled(enabled)
-        if icon_name:
-            item.setIcon(icon(icon_name, "mut"))
-            item.setIconSize(QSize(16, 16))
-        if current:
-            item.setAccessibleDescription("Current page")
-        item.clicked.connect(lambda checked=False, page=target: self.page_requested.emit(page))
-        self.buttons.addWidget(item)
-        return item
+    def _keep(self, *_args):
+        self._later.start()
 
-    def set_state(self, page, page_count, first, last, total):
-        while self.buttons.count():
-            part = self.buttons.takeAt(0).widget()
-            if part is not None:
-                part.hide()
-                part.deleteLater()
-        self.summary.setText(f"{first:,}–{last:,} of {total:,}" if total else "")
-        self.setVisible(page_count > 1)
-        if page_count <= 1:
-            return
-        self._control("", "Previous page", page - 1, enabled=page > 0, icon_name="chevron-left")
-        for number in page_numbers(page, page_count):
-            if number is None:
-                gap = label("…", "muted")
-                gap.setAlignment(Qt.AlignCenter)
-                gap.setFixedWidth(22)
-                self.buttons.addWidget(gap)
-            else:
-                self._control(str(number + 1), f"Page {number + 1} of {page_count}", number, current=number == page)
-        self._control("", "Next page", page + 1, enabled=page < page_count - 1, icon_name="chevron")
+    def place(self, default):
+        """Give the left pane its remembered width, or `default` pixels. Call it before showing a hidden pane."""
+        saved = self._store.get_pref(self._name, "")
+        left = int(saved) if saved.isdigit() else int(default)
+        self.setSizes([left, max(1, self.width() - left - self.handleWidth())])
 
 
 class SelectField(QComboBox):
     """Native combo-box behavior with the shared vector disclosure icon."""
+
+    def wheelEvent(self, event):
+        event.ignore()          # scroll the pane; never change a setting by scrolling over it
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -290,14 +341,6 @@ class SelectField(QComboBox):
         bounds = QRect(self.width() - 26, (self.height() - 14) // 2, 14, 14)
         icon("chevron-down", "mut").paint(painter, bounds)
         painter.end()
-
-
-class SelectionDelegate(QStyledItemDelegate):
-    """Keep native selection and keyboard behavior without a focus rectangle."""
-
-    def initStyleOption(self, option, index):
-        super().initStyleOption(option, index)
-        option.state &= ~QStyle.State_HasFocus
 
 
 class HeroCard(QFrame):
@@ -405,7 +448,7 @@ class RecentEntry(QFrame):
         layout.addLayout(text, 1)
         for name, tooltip, signal in (
             ("copy", "Copy transformed text", self.copied),
-            ("chevron", "Open transformation details", self.opened),
+            ("chevron", "Open in History", self.opened),
         ):
             control = icon_button(name, tooltip)
             control.clicked.connect(lambda checked=False, target=signal: target.emit())

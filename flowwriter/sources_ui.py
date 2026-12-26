@@ -42,10 +42,10 @@ def day_phrase(day: date | None, today: date) -> str:
     return f"{day:%b} {day.day}" + (f", {day.year}" if day.year != today.year else "")
 
 
-def bar(value: int, total: int, name: str) -> QProgressBar:
+def bar(value: int, largest: int, name: str) -> QProgressBar:
     item = QProgressBar()
     item.setObjectName("usageBar")
-    item.setRange(0, max(total, 1))
+    item.setRange(0, max(largest, 1))
     item.setValue(value)
     item.setTextVisible(False)
     item.setFixedHeight(8)
@@ -93,23 +93,23 @@ class MiniBars(QWidget):
 class AppRow(QPushButton):
     """One app: name, share, bar and a chevron. The whole row is the click target."""
 
-    def __init__(self, name: str, count: int, total: int):
+    def __init__(self, name: str, count: int, total: int, largest: int):
         super().__init__()
         self.setObjectName("appRow")
         self.setCursor(Qt.PointingHandCursor)
         share = count / total if total else 0
         self.setAccessibleName(f"{name}: {count} transformations, {share:.0%}. Open details.")
-        self.setMinimumHeight(60)
+        self.setMinimumHeight(54)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 10, 10, 10)
+        outer.setContentsMargins(8, 8, 8, 9)
         outer.setSpacing(8)
         head = QHBoxLayout()
         head.setSpacing(10)
         head.addWidget(ElideLabel(name), 1)
-        head.addWidget(label(f"{count:,} ({share:.0%})", "muted"))
+        head.addWidget(label(f"{count:,}, {share:.0%}", "muted"))
         head.addWidget(IconView(icon("chevron", "mut"), 16))
         outer.addLayout(head)
-        outer.addWidget(bar(count, total, name))
+        outer.addWidget(bar(count, largest, name))
         for child in self.findChildren(QWidget):
             child.setAttribute(Qt.WA_TransparentForMouseEvents)
 
@@ -151,8 +151,9 @@ class SourcesCard(QStackedWidget):
         total = sum(a.count for a in summary.apps.values())
         if not total:
             self.list_body.addWidget(label("Your saved activity will appear here.", "muted", True))
-        for app in ranked + ([other] if other else []):
-            row = AppRow(app.name, app.count, total)
+        shown = ranked + ([other] if other else [])
+        for app in shown:
+            row = AppRow(app.name, app.count, total, max(a.count for a in shown))
             row.clicked.connect(lambda _=False, a=app: self.open_app(a))
             self.list_body.addWidget(row)
         self.list_body.addStretch()

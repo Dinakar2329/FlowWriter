@@ -122,20 +122,18 @@ def test_other_layouts_are_shown_as_written(window, text):
     window.show_loading(QPoint(), "Summarize")
     window.show_result(text, SOURCE, 100)
     assert window.result_text() == text
-    assert window._summary_shown == ([("point", text)] if text else [])
+    assert window.summary_view.rows == ([("point", text)] if text else [])
 
 
 def test_a_summary_written_word_by_word_ends_the_same_as_one_shown_at_once(window, qt_app):
     from PySide6.QtCore import QPoint
     from flowwriter.command import parse_summary
-    from flowwriter.dashboard_widgets import ReadableText
     window.show_loading(QPoint(), "Summarize")
     for end in range(3, len(SUMMARY), 3):
         window.show_stream(SUMMARY[:end])
     window.show_result(SUMMARY, SOURCE, 900)
     flush_ui(qt_app)
-    shown = [w.text() for w in window.summary_area.findChildren(ReadableText) if w.isVisible()]
-    assert sorted(shown) == sorted(line for kind, line in parse_summary(SUMMARY) if kind != "heading")
+    assert window.summary_view.toPlainText().split("\n") == [line for _kind, line in parse_summary(SUMMARY)]
     assert window.result_text() == SUMMARY
 
 
@@ -200,3 +198,26 @@ def test_no_state_cuts_anything(window, look, qt_app, size, mode, font):
             faults.append(f"{name}: status shortened: {window.status_label.text()}")
         assert not window.grab().isNull()
     assert not faults, "\n".join(faults)
+
+
+def test_a_summary_can_be_selected_across_its_lines_and_copied_as_plain_words(window, qt_app):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+    window.show_loading(QPoint(), "Summarize")
+    window.show_result(SUMMARY, SOURCE, 900)
+    flush_ui(qt_app)
+    view = window.summary_view
+    lines = view.toPlainText().split("\n")
+    start = view.cursorRect(QTextCursor(view.document().begin())).center()
+    QTest.mousePress(view.viewport(), Qt.LeftButton, pos=start)
+    end = view.cursorRect(QTextCursor(view.document().findBlockByNumber(2))).center()
+    QTest.mouseMove(view.viewport(), end + QPoint(60, 0))
+    QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=end + QPoint(60, 0))
+    picked = view.textCursor().selection().toPlainText()
+    assert picked.startswith("\n".join(lines[:2]) + "\n") and lines[2].startswith(picked.split("\n")[2]) and picked.split("\n")[2]
+    copied = view.createMimeDataFromSelection()
+    assert copied.text() == picked and copied.formats() == ["text/plain"]     # not our font and colours
+    window.show_result(SUMMARY, SOURCE, 900)
+    assert view.textCursor().selection().toPlainText() == picked              # the same text again keeps it
+    assert view.isReadOnly() and window.result_text() == SUMMARY

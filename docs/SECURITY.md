@@ -13,7 +13,7 @@
 - **Limits:** a request ends if no reply begins within 420 s, and after that at 300 s in total or 120 s of silence; a reply over 1,000,000 characters or 8 MB is stopped; selected text over 50,000 characters is refused. Cancel closes the connection.
 - **Environment key:** `FLOWWRITER_API_KEY` is only sent to localhost or to the URL in `FLOWWRITER_API_KEY_URL`.
 - **API key in the interface:** a saved key is not loaded into the form. It is read from the keychain only when you click Show.
-- **Memory:** while a history entry is on screen its text is held in plain form in widget memory. Only the visible page (10 entries) is decrypted. Text search decrypts in batches and keeps only the matching ids.
+- **Memory:** while a history entry is on screen its text is held in plain form in widget memory. Only the visible page (20 entries) is decrypted. Text search decrypts in batches and keeps only the matching ids.
 - **Sensitive controls:** the application cannot reliably identify all password/secure fields across arbitrary applications. Window-title exclusions are a user-controllable mitigation, not a guarantee. Do not process secrets, financial credentials, private chat messages or protected records without the necessary organizational authorization.
 - **Local storage:** content encrypted; metadata such as model IDs and action/status/timestamps not encrypted; window titles are encrypted. Full disk encryption is recommended. Backing up only the SQLite file is insufficient without a matching history key.
 - **Private mode:** prevents **new SQLite history entries**, not model API calls or clipboard access.

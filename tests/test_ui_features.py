@@ -14,40 +14,40 @@ def fill_history(window, count):
         )
 
 
-def history_cards_text(window):
-    from flowwriter.dashboard_widgets import ReadableText
-    return [item.text() for item in window.history.widget().findChildren(ReadableText)]
+def history_rows_text(window):
+    from PySide6.QtCore import Qt
+    rows = [window.history_list.item(i).data(Qt.UserRole) for i in range(window.history_list.count())]
+    return [row.name for row in rows if not row.heading]
 
 
 def test_history_pages_cover_every_entry_without_gaps(dashboard, qt_app):
     fill_history(dashboard, 25)
     dashboard.navigate(1)
     flush_ui(qt_app)
-    assert dashboard.history_count.text() == "25 saved entries"
-    assert dashboard.history_pager.isVisible() and dashboard.history_pager.summary.text() == "1–10 of 25"
-    seen = []
-    for page in range(3):
-        dashboard.go_to_history_page(page)
-        flush_ui(qt_app)
-        seen += history_cards_text(dashboard)
+    assert dashboard.history_count.text() == "25 saved items, page 1 of 2"
+    assert dashboard.history_older.isEnabled() and not dashboard.history_newer.isEnabled()
+    seen = history_rows_text(dashboard)
+    dashboard.history_older.click()
+    seen += history_rows_text(dashboard)
     assert len(seen) == 25 and len(set(seen)) == 25          # the old screen drew 120 of "800"
-    assert dashboard.history_pager.summary.text() == "21–25 of 25"
+    assert dashboard.history_count.text() == "25 saved items, page 2 of 2"
+    assert dashboard.history_newer.isEnabled() and not dashboard.history_older.isEnabled()
 
 
 def test_history_search_covers_old_entries_and_pages_the_matches(dashboard, qt_app):
     fill_history(dashboard, 25)
     dashboard.navigate(1)
     dashboard.history_search.setText("rare-needle")
-    wait_until(lambda: dashboard.history_count.text() == "1 matching entries")
-    assert history_cards_text(dashboard) == ["rare-needle here"]
-    assert not dashboard.history_pager.isVisible()
+    wait_until(lambda: dashboard.history_count.text() == "1 matching item")
+    assert history_rows_text(dashboard) == ["rare-needle here"]
+    assert not dashboard.history_older.isVisible()
     dashboard.history_search.setText("output")
-    wait_until(lambda: dashboard.history_count.text() == "24 matching entries")
-    dashboard.go_to_history_page(2)
+    wait_until(lambda: dashboard.history_count.text() == "24 matching items, page 1 of 2")
+    dashboard.go_to_history_page(1)
     flush_ui(qt_app)
-    assert dashboard.history_pager.summary.text() == "21–24 of 24"
+    assert len(history_rows_text(dashboard)) == 4
     dashboard.history_filter.setCurrentIndex(dashboard.history_filter.findData("replaced"))
-    wait_until(lambda: dashboard.history_count.text() == "7 matching entries")   # entries 0, 4, 8 ... 24
+    wait_until(lambda: dashboard.history_count.text() == "7 matching items")   # entries 0, 4, 8 ... 24
     assert dashboard._history_page == 0                       # a new filter starts again from page 1
 
 
@@ -55,13 +55,13 @@ def test_page_is_clamped_after_deleting_the_last_entry_on_it(dashboard, qt_app, 
     from flowwriter.dialogs import MessageBox
     fill_history(dashboard, 21)
     dashboard.navigate(1)
-    dashboard.go_to_history_page(2)
+    dashboard.go_to_history_page(1)
     flush_ui(qt_app)
-    assert len(history_cards_text(dashboard)) == 1
+    assert len(history_rows_text(dashboard)) == 1
     monkeypatch.setattr(MessageBox, "question", classmethod(lambda cls, *a, **k: MessageBox.Yes))
     dashboard.delete_history_row(dashboard.store.history_page(limit=1, offset=20)[0])
     flush_ui(qt_app)
-    assert dashboard._history_page == 1 and len(history_cards_text(dashboard)) == 10   # clamped, not blank
+    assert dashboard._history_page == 0 and len(history_rows_text(dashboard)) == 20   # clamped, not blank
 
 
 def test_status_names_are_the_same_everywhere(dashboard, qt_app):
@@ -74,15 +74,15 @@ def test_status_names_are_the_same_everywhere(dashboard, qt_app):
     dashboard.store.log_action("Polish", input_text="a", output_text="b", status="rejected")
     dashboard.navigate(1)
     flush_ui(qt_app)
-    chips = [item.text() for item in dashboard.history.widget().findChildren(QLabel) if item.objectName() == "chip"]
-    assert chips == ["Discarded"]
+    dashboard.open_in_history(dashboard.store.recent()[0])
+    assert dashboard.history_detail.facts["Status"].text() == "Discarded"
 
 
 def test_navigation_names_match_page_headings(dashboard, qt_app):
     from PySide6.QtWidgets import QLabel
     for index, name in enumerate(dashboard.page_names):
-        if name == "Home":
-            continue                                            # Home greets instead
+        if name in ("Home", "History"):
+            continue                                            # Home greets, History uses the room for its list
         dashboard.navigate(index)
         headings = [item.text() for item in dashboard.pages.currentWidget().widget().findChildren(QLabel)
                     if item.objectName() == "h1"]
@@ -420,7 +420,7 @@ def test_switching_to_the_tested_instruction_keeps_the_users_own(dashboard, qt_a
     dashboard.store.save_action(replace(action, prompt="My long instruction"))
     dashboard.navigate(3)
     dashboard.load_actions()
-    dashboard.action_list.setCurrentRow(next(i for i, a in enumerate(dashboard._actions_cache) if a.id == "built-in-1"))
+    dashboard.action_list.select("built-in-1")
     flush_ui(qt_app)
     assert dashboard.action_swap.isVisible() and dashboard.action_swap.text() == "Use tested instruction"
     dashboard.action_prompt.setPlainText("My long instruction, edited")      # not saved yet
@@ -429,7 +429,7 @@ def test_switching_to_the_tested_instruction_keeps_the_users_own(dashboard, qt_a
     assert dashboard.action_swap.text() == "Restore my instruction"
     dashboard.action_swap.click()
     assert stored() == "My long instruction, edited"
-    dashboard.action_list.setCurrentRow(0)                                   # an untouched built-in needs no button
+    dashboard.action_list.select("built-in-0")                               # an untouched built-in needs no button
     assert not dashboard.action_swap.isVisible()
 
 
@@ -450,3 +450,186 @@ def test_every_icon_name_used_in_the_code_exists():
                      if isinstance(part, ast.Constant) and isinstance(part.value, str)}
     assert len(used) > 15
     assert not {item for item in used if item[1] not in icons.NAMES}
+
+
+def test_saving_and_deleting_touch_the_selected_action_and_no_other(dashboard, qt_app, monkeypatch):
+    """The list has headings between the actions, so a position in it is not a position in the data."""
+    from flowwriter.dialogs import MessageBox
+    before = {a.id: (a.name, a.prompt) for a in dashboard.store.actions()}
+    target = next(a for a in dashboard.store.actions() if a.name == "Bulletize")       # on the back
+    dashboard.navigate(3)
+    dashboard.action_list.select(target.id)
+    assert dashboard.action_name.text() == "Bulletize" and dashboard.action_face.currentText() == "Back"
+    dashboard.action_prompt.setPlainText("My points")
+    dashboard.save_action()
+    after = {a.id: (a.name, a.prompt) for a in dashboard.store.actions()}
+    assert after == before | {target.id: ("Bulletize", "My points")}
+    assert dashboard.action_list.current_key() == target.id
+    asked = []
+    monkeypatch.setattr(MessageBox, "question", classmethod(lambda cls, *a, **k: asked.append(a[2]) or MessageBox.Yes))
+    dashboard.delete_action()
+    assert asked == ["Delete 'Bulletize'?"]
+    assert {a.id for a in dashboard.store.actions()} == set(before) - {target.id}
+    dashboard.new_action()                                      # nothing is selected now, so nothing can be deleted
+    assert not dashboard.action_delete.isEnabled()
+    dashboard.delete_action()
+    assert len(asked) == 1
+    dashboard.action_name.setText("Shout")
+    dashboard.action_prompt.setPlainText("Use capitals.")
+    dashboard.save_action()
+    assert dashboard.action_name.text() == "Shout" and len(dashboard.store.actions()) == len(before)
+
+
+def test_choosing_a_provider_shows_it_without_using_it_and_protects_edits(dashboard, qt_app, monkeypatch):
+    from dataclasses import replace
+    from PySide6.QtCore import Qt
+    from flowwriter.dialogs import MessageBox
+    first = dashboard.store.active_profile()
+    dashboard.store.save_profile(replace(first, id="second", name="Second", model="other"))
+    dashboard.navigate(4)
+    rows = lambda: {dashboard.provider_list.item(i).data(Qt.UserRole).name: dashboard.provider_list.item(i).data(Qt.UserRole).about
+                    for i in range(dashboard.provider_list.count())}
+    assert rows() == {first.name: "In use", "Second": "Not in use"}
+    dashboard.provider_list.select("second")
+    assert dashboard.provider_url.cursorPosition() == 0          # a long address shows its start
+    assert dashboard.provider_model.text() == "other" and dashboard.store.active_profile().id == first.id
+    dashboard.provider_model.setText("typed")
+    dashboard.provider_model.textEdited.emit("typed")
+    monkeypatch.setattr(MessageBox, "question", classmethod(lambda cls, *a, **k: MessageBox.No))
+    dashboard.provider_list.select(first.id)
+    wait_until(lambda: dashboard.provider_list.current_key() == "second")        # went back to the edited one
+    assert dashboard.provider_model.text() == "typed"
+    dashboard.save_profile()
+    assert dashboard.store.active_profile().model == "typed" and rows()["Second"] == "In use"
+
+
+def test_turning_the_shortcut_off_is_saved(dashboard, qt_app):
+    from flowwriter import shortcuts
+    dashboard.navigate(7)
+    dashboard.hotkey_off.click()
+    assert shortcuts.load(dashboard.store).hotkey == ""
+
+
+def test_history_keeps_your_place_when_a_new_result_arrives(dashboard, qt_app):
+    fill_history(dashboard, 12)
+    dashboard.navigate(1)
+    reading = dashboard.store.recent()[5]
+    dashboard.open_in_history(reading)
+    dashboard.store.log_action("Polish", input_text="new", output_text="new")
+    dashboard.refresh()
+    assert dashboard.history_list.current_key() == dashboard.history_detail.record["id"] == reading["id"]
+    dashboard.store.delete_history(reading["id"])               # deleting moves on to the entry that took its place
+    dashboard.refresh()
+    assert dashboard.history_detail.record["id"] == reading["id"] - 1
+
+
+def test_failed_and_empty_history_say_so(dashboard, qt_app):
+    dashboard.navigate(1)
+    assert "Nothing saved yet" in dashboard.history_empty.text() and not dashboard.history_detail.isVisible()
+    dashboard.store.log_action("Rephrase", input_text="my text", output_text="", status="failed")
+    dashboard.refresh()
+    dashboard.open_in_history(dashboard.store.recent()[0])
+    detail = dashboard.history_detail
+    assert not detail.copy.isEnabled() and not detail.missing.isHidden() and detail.result.isHidden()
+    assert detail.original.toPlainText() == "my text" and detail.facts["Model"].text() == "Not recorded"
+
+
+def test_reopening_text_uses_the_action_and_not_a_copy_of_its_instruction(dashboard, qt_app):
+    from flowwriter.domain import SUMMARIZE_PROMPT
+    dashboard.store.log_action("Summarize", input_text="a", output_text="b", instruction=SUMMARIZE_PROMPT)
+    dashboard.store.log_action("Custom", input_text="c", output_text="d", instruction="Make it rhyme")
+    custom, summary = dashboard.store.recent()
+    dashboard.reuse_history(summary)
+    assert dashboard.scratch_action.currentText() == "Summarize" and dashboard.scratch_instruction.text() == ""
+    dashboard.reuse_history(custom)
+    assert dashboard.scratch_instruction.text() == "Make it rhyme"
+
+
+def test_the_history_pane_opens_on_a_click_and_closes_again(dashboard, qt_app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    fill_history(dashboard, 12)
+    dashboard.navigate(1)
+    flush_ui(qt_app)
+    rows, pane = dashboard.history_list, dashboard.history_detail
+    QTest.keyClick(rows, Qt.Key_Down)                           # moving through the list does not open it, Enter does
+    assert not pane.isVisible()
+    QTest.keyClick(rows, Qt.Key_Return)
+    assert pane.isVisible() and pane.record["id"] == rows.current_key()
+    QTest.keyClick(rows, Qt.Key_Down)                           # once open it follows the list
+    assert pane.record["id"] == rows.current_key()
+    pane.close_button.click()
+    assert not pane.isVisible()
+    QTest.keyClick(rows, Qt.Key_Return)
+    assert pane.isVisible()
+    pane.result.setFocus()
+    QTest.keyClick(pane.result, Qt.Key_Escape)
+    assert not pane.isVisible()
+    dashboard.refresh()                                         # a new result must not bring it back
+    assert not pane.isVisible()
+    QTest.mouseClick(rows.viewport(), Qt.LeftButton, pos=rows.visualItemRect(rows.item(3)).center())
+    assert pane.isVisible()
+    dashboard.history_search.setText("no such words")
+    wait_until(lambda: not pane.isVisible())
+    dashboard.history_search.clear()
+    wait_until(lambda: pane.isVisible())
+    dashboard.navigate(0)
+    dashboard.navigate(1)
+    assert not pane.isVisible()
+
+
+def test_a_dragged_pane_width_is_kept_after_a_restart(dashboard, qt_app):
+    from flowwriter.dashboard import MainWindow
+    fill_history(dashboard, 3)
+    dashboard.resize(1280, 700)
+    dashboard.open_in_history(dashboard.store.recent()[0])
+    flush_ui(qt_app)
+    panes = dashboard.history_panes
+    panes.setSizes([520, 500])
+    panes.splitterMoved.emit(520, 1)
+    wait_until(lambda: dashboard.store.get_pref("pane_width:history") == str(panes.sizes()[0]))
+    again = MainWindow(dashboard.store, dashboard.vault)
+    again.resize(1280, 700)
+    again.show()
+    again.open_in_history(dashboard.store.recent()[0])
+    flush_ui(qt_app)
+    assert again.history_panes.sizes()[0] == panes.sizes()[0] == 520
+    again.hide()
+    again.deleteLater()
+
+
+@pytest.mark.parametrize("page", [3, 4])
+def test_the_list_and_the_form_scroll_alone_and_save_stays_in_view(dashboard, qt_app, page):
+    from dataclasses import replace
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication, QPushButton, QScrollArea
+    from flowwriter.domain import Action
+    profile = dashboard.store.active_profile()
+    for i in range(14):
+        dashboard.store.save_profile(replace(profile, id=f"p{i}", name=f"Provider {i}"))
+    for i in range(2):
+        dashboard.store.save_action(Action(f"x{i}", f"Mine {i}", "Do it.", i, 6))
+    dashboard.resize(920, 620)
+    dashboard.navigate(page)
+    flush_ui(qt_app)
+    outer = dashboard.pages.currentWidget()
+    form = next(area for area in outer.findChildren(QScrollArea) if area.accessibleName().endswith("settings"))
+    form.widget().setMinimumHeight(900)                         # more settings than fit
+    rows = {3: dashboard.action_list, 4: dashboard.provider_list}[page]
+    save = next(b for b in outer.findChildren(QPushButton) if b.text() in ("Save action", "Save and use"))
+    wait_until(lambda: form.verticalScrollBar().maximum() > 0 and rows.verticalScrollBar().maximum() > 0)
+    before = save.mapTo(dashboard, QPoint())
+
+    def turn(area):
+        middle = QPointF(area.viewport().rect().center())
+        for _ in range(40):                                     # well past the end
+            QApplication.sendEvent(area.viewport(), QWheelEvent(middle, QPointF(area.viewport().mapToGlobal(middle.toPoint())),
+                                   QPoint(), QPoint(0, -120), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+        return [bar.value() == bar.maximum() for bar in (form.verticalScrollBar(), rows.verticalScrollBar())]
+
+    assert turn(form) == [True, False] and rows.verticalScrollBar().value() == 0
+    form.verticalScrollBar().setValue(0)
+    assert turn(rows) == [False, True] and form.verticalScrollBar().value() == 0
+    assert outer.verticalScrollBar().maximum() == 0 and save.mapTo(dashboard, QPoint()) == before
+    assert save.visibleRegion().boundingRect().height() == save.height()

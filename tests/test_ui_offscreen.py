@@ -114,11 +114,10 @@ def test_start_writing_and_transform_preserve_user_input(dashboard, qt_app, cust
     assert copied.at(0) == ["Edited output."]
 
 
-def test_recent_row_actions_and_literal_text(dashboard, qt_app, monkeypatch):
+def test_recent_row_actions_and_literal_text(dashboard, qt_app):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QLabel, QPushButton
-    from flowwriter.dashboard import HistoryDialog
     from flowwriter.dashboard_widgets import RecentEntry
 
     row_id = add_history(dashboard)
@@ -132,10 +131,10 @@ def test_recent_row_actions_and_literal_text(dashboard, qt_app, monkeypatch):
     controls = {item.accessibleName(): item for item in row.findChildren(QPushButton)}
     QTest.mouseClick(controls["Copy transformed text"], Qt.LeftButton)
     assert qt_app.clipboard().text() == "<b>Keep this literal.</b> Your revised draft."
-    opened = []
-    monkeypatch.setattr(HistoryDialog, "exec", lambda self: opened.append(self.record["id"]))
-    QTest.mouseClick(controls["Open transformation details"], Qt.LeftButton)
-    assert opened == [row_id]
+    dashboard.history_search.setText("something else")             # an old search must not hide the entry
+    QTest.mouseClick(controls["Open in History"], Qt.LeftButton)
+    assert dashboard.pages.currentIndex() == 1 and dashboard.history_search.text() == ""
+    assert dashboard.history_list.current_key() == dashboard.history_detail.record["id"] == row_id
     assert dashboard.metric_labels["total"].text() == "1"
     assert dashboard.metric_labels["copied"].text() == "1"
 
@@ -148,6 +147,9 @@ def test_history_search_filter_favorite_and_reuse(dashboard, qt_app):
     row_id = add_history(dashboard)
     dashboard.refresh()
     dashboard.navigate(1)
+    assert not dashboard.history_detail.isVisible()             # only the list until a result is chosen
+    rows = dashboard.history_list
+    QTest.mouseClick(rows.viewport(), Qt.LeftButton, pos=rows.visualItemRect(rows.item(1)).center())
     flush_ui(qt_app)
     favorite = next(item for item in dashboard.history.widget().findChildren(QPushButton)
                     if item.accessibleName() == "Add to favorites")
@@ -155,13 +157,13 @@ def test_history_search_filter_favorite_and_reuse(dashboard, qt_app):
     flush_ui(qt_app)
     assert dashboard.store.recent()[0]["is_favorite"] == 1
     dashboard.history_search.setText("unmatched query")
-    wait_until(lambda: dashboard.history_count.text().startswith("0 matching entries"))
+    wait_until(lambda: dashboard.history_count.text().startswith("0 matching items"))
     dashboard.history_search.clear()
     dashboard.history_filter.setCurrentIndex(dashboard.history_filter.findData("replaced"))
-    wait_until(lambda: dashboard.history_count.text().startswith("0 saved entries"))
+    wait_until(lambda: dashboard.history_count.text().startswith("0 matching items"))
     dashboard.history_filter.setCurrentIndex(dashboard.history_filter.findData("copied"))
-    wait_until(lambda: dashboard.history_count.text().startswith("1 saved entries"))
-    reuse = next(item for item in dashboard.history.widget().findChildren(QPushButton) if item.text() == "Reuse")
+    wait_until(lambda: dashboard.history_count.text().startswith("1 matching item"))
+    reuse = next(item for item in dashboard.history.widget().findChildren(QPushButton) if item.text() == "Open in Scratchpad")
     QTest.mouseClick(reuse, Qt.LeftButton)
     assert dashboard.pages.currentIndex() == 2
     assert dashboard.scratch_input.toPlainText() == "A draft to revisit."
@@ -275,8 +277,10 @@ def test_insights_metrics_tabs_and_calendar_are_operable(dashboard, qt_app, capf
     assert panel.metrics["used"].text() == "100%"
     assert "1 of 1" in panel.metric_captions["used"].text()
     QTest.mouseClick(panel.tabs, Qt.LeftButton, pos=panel.tabs.tabRect(1).center())
-    assert panel.pages.currentIndex() == 1
+    assert panel.actions.isVisible() and not panel.calendar.isVisible()
     assert panel.summary.actions == {"Polish": 1}
+    flush_ui(qt_app)
+    assert panel.actions.parentWidget().height() < 250           # as tall as its content, not as the other tab
     QTest.mouseClick(panel.tabs, Qt.LeftButton, pos=panel.tabs.tabRect(0).center())
     flush_ui(qt_app)
     calendar = panel.calendar
@@ -344,18 +348,20 @@ def test_insights_read_error_keeps_previous_values_and_can_retry(dashboard, qt_a
     assert "all time" in panel.status.text()
 
 
-def test_feed_text_keeps_literal_content_and_has_room_for_lines(dashboard, qt_app):
-    from PySide6.QtCore import Qt
-    from flowwriter.dashboard_widgets import ReadableText
-
+def test_history_text_is_literal_selectable_and_never_cut(dashboard, qt_app):
     add_history(dashboard)
     dashboard.navigate(1)
+    dashboard.open_in_history(dashboard.store.recent()[0])
     flush_ui(qt_app)
-    text = dashboard.history.widget().findChild(ReadableText)
-    assert text.textFormat() == Qt.PlainText
-    assert text._document(300).toPlainText() == "<b>Keep this literal.</b> Your revised draft."
-    assert text.heightForWidth(100) > text.heightForWidth(500)
-    assert text.height() >= text.heightForWidth(text.width())
+    box = dashboard.history_detail.result
+    assert box.toPlainText() == "<b>Keep this literal.</b> Your revised draft." and box.isReadOnly()
+    dashboard.store.log_action("Polish", input_text="long " * 10_000, output_text="word " * 10_000)      # the largest input
+    dashboard.refresh()
+    dashboard.history_list.select(dashboard.store.recent()[0]["id"])
+    flush_ui(qt_app)
+    assert box.toPlainText() == "word " * 10_000
+    assert box.height() >= box.document().size().height() and box.verticalScrollBar().maximum() == 0
+    wait_until(lambda: dashboard.history_detail.verticalScrollBar().maximum() > box.height())     # all of it can be reached
 
 
 def test_home_shows_the_newest_results_and_more_of_them_in_a_taller_window(dashboard, qt_app):
@@ -376,18 +382,6 @@ def test_home_shows_the_newest_results_and_more_of_them_in_a_taller_window(dashb
     assert shown() == [f"Output {i}" for i in range(24, 14, -1)]
     dashboard.see_all.click()
     assert dashboard.pages.currentIndex() == 1
-
-
-def test_page_numbers_collapse_long_ranges():
-    from flowwriter.dashboard_widgets import page_numbers
-
-    assert page_numbers(0, 0) == []
-    assert page_numbers(0, 1) == [0]
-    assert page_numbers(0, 3) == [0, 1, 2]
-    assert page_numbers(0, 9) == [0, 1, None, 8]
-    assert page_numbers(4, 9) == [0, None, 3, 4, 5, None, 8]
-    assert page_numbers(8, 9) == [0, None, 7, 8]
-    assert page_numbers(2, 5) == [0, 1, 2, 3, 4]
 
 
 def test_scroll_boundaries_fade_and_do_not_intercept_clicks(dashboard, qt_app):
@@ -482,36 +476,6 @@ def test_sidebar_focus_uses_background_instead_of_dark_border(dashboard, qt_app)
     edge = image.pixelColor(0, image.height() // 2)
     assert edge.red() > 220 and edge.green() > 220 and edge.blue() > 220
     assert control.isChecked()
-
-
-def test_details_dialog_is_readable_whatever_palette_the_system_uses(dashboard, qt_app):
-    from PySide6.QtGui import QPalette, QColor
-    from PySide6.QtWidgets import QPlainTextEdit
-    from flowwriter.dashboard import HistoryDialog
-
-    add_history(dashboard)
-    previous = qt_app.palette()
-    dark = QPalette(previous)
-    dark.setColor(QPalette.Window, QColor("#202020"))
-    dark.setColor(QPalette.WindowText, QColor("#EEEEEE"))
-    qt_app.setPalette(dark)
-    dialog = HistoryDialog(dashboard.store.recent()[0], dashboard)
-    try:
-        dialog.show()
-        flush_ui(qt_app)
-        assert dialog.grab().toImage().pixelColor(8, 8).lightness() > 240
-        assert dialog.palette().color(QPalette.WindowText).lightness() < 60
-        editors = dialog.findChildren(QPlainTextEdit)
-        assert len(editors) == 2
-        assert all(editor.isReadOnly() for editor in editors)
-        assert {editor.toPlainText() for editor in editors} == {
-            "A draft to revisit.", "<b>Keep this literal.</b> Your revised draft.",
-        }
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qt_app.setPalette(previous)
-        flush_ui(qt_app)
 
 
 @pytest.mark.parametrize("answer,remaining", [("No", 1), ("Yes", 0)])

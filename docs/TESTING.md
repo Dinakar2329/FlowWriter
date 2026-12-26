@@ -29,7 +29,7 @@ Covered:
 .\.venv\Scripts\python.exe scripts/preview_ui.py --output out/scratchpad.png --page 2
 .\.venv\Scripts\python.exe scripts/preview_ui.py --output out/insights.png --page 6
 .\.venv\Scripts\python.exe scripts/preview_ui.py --output out/insights-writing.png --page 6 --insights-tab writing
-.\.venv\Scripts\python.exe scripts/preview_ui.py --output out/transformation-details.png --dialog details
+.\.venv\Scripts\python.exe scripts/preview_ui.py --output out/history.png --page 1
 .\.venv\Scripts\python.exe scripts/preview_ui.py --output out/delete-confirmation.png --dialog delete
 ```
 

@@ -34,6 +34,8 @@ QLabel#statusGood { color: $ok; background: $ok_bg; border-radius: 6px; padding:
 QLabel#statusWarn { color: $warn; background: $warn_bg; border-radius: 6px; padding: 3px 8px; font-size: 9pt; }
 QLabel#statusError { color: $bad; background: $bad_bg; border-radius: 6px; padding: 3px 8px; font-size: 9pt; }
 QLabel#body { font-size: 10.5pt; }
+QLabel#small { font-size: 9.75pt; }
+QLabel#key { background: $key; border-radius: 6px; padding: 4px 8px; font-size: 9pt; font-weight: 500; }
 QPushButton { border: 1px solid $key; background: $key; padding: 8px 13px; border-radius: 9px; font-weight: 500; }
 QPushButton:hover { background: $sel; border-color: $edge; }
 QPushButton:pressed { background: $sel; }
@@ -51,16 +53,13 @@ QPushButton#navButton { font-weight: 400; background: transparent; }
 QPushButton#navButton:hover { background: $hover; }
 QPushButton#navActive { background: $sel; font-weight: 500; }
 QPushButton#navButton:focus { background: $hover; }
+QPushButton#danger { color: $bad; }
+QPushButton#danger:disabled { color: $off; }
 QPushButton#textButton { color: $mut; background: transparent; border: 1px solid transparent; padding: 5px 7px; font-size: 9.75pt; }
 QPushButton#textButton:hover { color: $ink; background: $hover; }
 QPushButton#iconButton { padding: 7px; background: transparent; border: 1px solid transparent; border-radius: 8px; }
 QPushButton#iconButton:hover { background: $hover; }
 QPushButton#iconButton:focus, QPushButton#textButton:focus { border-color: $acc; }
-QPushButton#pageButton, QPushButton#pageActive { min-width: 16px; padding: 4px 7px; border: 1px solid transparent; border-radius: 8px; font-size: 9.75pt; background: transparent; color: $mut; }
-QPushButton#pageButton:hover { background: $hover; }
-QPushButton#pageButton:focus, QPushButton#pageActive:focus { border-color: $acc; }
-QPushButton#pageButton:disabled { background: transparent; border-color: transparent; color: $off; }
-QPushButton#pageActive { background: $sel; color: $ink; }
 QPushButton#choice { text-align: left; padding: 0; background: $pane; border: 1px solid $line; border-radius: 12px; }
 QPushButton#choice:hover { background: $hover; }
 QPushButton#choice:checked { border: 2px solid $acc; }
@@ -85,7 +84,6 @@ QPushButton#appRow:hover, QPushButton#appRow:pressed { background: $hover; }
 QPushButton#appRow:focus { border: 1px solid $acc; }
 QWidget#miniTile { background: $win; border: 1px solid $line; border-radius: 10px; }
 QLabel#miniValue { font-size: 13.5pt; font-weight: 600; }
-QSplitter::handle { background: transparent; width: 16px; }
 QListWidget::item { padding: 7px 8px; border-radius: 8px; color: $ink; }
 QListWidget::item:hover { background: $hover; }
 QListWidget::item:selected { background: $sel; color: $ink; }

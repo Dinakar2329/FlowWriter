@@ -2,26 +2,27 @@
 from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta
+import sys
 import threading
 
 from PySide6.QtCore import Qt, QRectF, Signal, QSize, QTimer, QObject
-from PySide6.QtGui import QPainter, QGuiApplication, QKeySequence
+from PySide6.QtGui import QPainter, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
-    QScrollArea, QTextEdit, QLineEdit, QListWidget,
-    QCheckBox, QStackedWidget, QSplitter, QKeySequenceEdit,
-    QPlainTextEdit, QApplication, QBoxLayout,
+    QMainWindow, QWidget, QFrame, QVBoxLayout, QHBoxLayout, QTextEdit, QLineEdit,
+    QCheckBox, QStackedWidget, QKeySequenceEdit, QApplication, QBoxLayout,
 )
 from . import shortcuts
 from .domain import (Action, Provider, DEFAULT_EXCLUDED_TITLES, MAX_ACTIONS_PER_FACE, RECOMMENDED_PROMPTS,
                      make_id, normalized_base_url)
-from .labels import METRIC_CAPTIONS, STATUS_ORDER, status_label, when
+from .history_ui import RecordView
+from .labels import METRIC_CAPTIONS, STATUS_ORDER, clock_text, day_text, status_label
+from .lists import Row, RowList, RowPainter, StateRowPainter, TextRowPainter
 from .theme import theme
 from .icons import icon, app_icon, action_tile
-from .dashboard_widgets import (ElideLabel, HeroCard, IconView, RecentEntry, ReadableText, SelectField,
-                                SelectionDelegate, Pager, SoftScrollArea, button, divider, icon_button, label, surface)
+from .dashboard_widgets import (BottomFade, ElideLabel, HeroCard, IconView, PaneSplitter, RecentEntry, SelectField,
+                                SoftScrollArea, button, divider, icon_button, keycaps, label, option_row, options_card, page_heading, surface)
 from .insights_ui import InsightsPanel
-from .dialogs import ThemedDialog, MessageBox
+from .dialogs import MessageBox
 from .personalization import PersonalizationPanel
 
 
@@ -38,23 +39,6 @@ def scroll_page():
     layout.setAlignment(Qt.AlignTop)
     area.setWidget(content)
     return area, layout
-
-
-def section_heading(title, sub=None):
-    box = QVBoxLayout()
-    box.setSpacing(3)
-    box.addWidget(label(title, "h1"))
-    if sub:
-        box.addWidget(label(sub, "muted", True))
-    return box
-
-
-def truncated(text, size=185):
-    text = " ".join((text or "").split())
-    return text[:size] + ("..." if len(text) > size else "")
-
-
-time_text = when  # one date format everywhere (see labels.py)
 
 
 class SearchEvents(QObject):
@@ -98,48 +82,10 @@ class ActivityBars(QWidget):
         p.end()
 
 
-class HistoryDialog(ThemedDialog):
-    def __init__(self, record, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Transformation details")
-        self.resize(850, 610)
-        self.record = record
-        main = QVBoxLayout(self)
-        main.setContentsMargins(24, 22, 24, 22)
-        main.setSpacing(15)
-        header = QHBoxLayout()
-        header.addWidget(ElideLabel(record["action"], "h2"), 1)
-        header.addWidget(label(status_label(record["status"]), "chip"))
-        main.addLayout(header)
-        main.addWidget(ElideLabel(f"{time_text(record['created_at'])}, {record['provider_name']}, {record['model']}", "muted"))
-        parts = QSplitter(Qt.Horizontal)
-        for title, text in (("Original", record["input_text"]), ("Result", record["output_text"])):
-            box = QWidget()
-            layout = QVBoxLayout(box)
-            layout.setContentsMargins(1, 1, 1, 1)
-            layout.addWidget(label(title, "fieldLabel"))
-            edit = QPlainTextEdit()
-            edit.setReadOnly(True)
-            edit.setPlainText(text)
-            layout.addWidget(edit, 1)
-            parts.addWidget(box)
-        main.addWidget(parts, 1)
-        main.addWidget(label("Instruction: " + truncated(record["instruction"], 400), "muted", True))
-        foot = QHBoxLayout()
-        copy_btn = button("Copy transformed text", icon_name="copy")
-        copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(record["output_text"]))
-        foot.addWidget(copy_btn)
-        foot.addStretch()
-        close_btn = button("Close", primary=True)
-        close_btn.clicked.connect(self.accept)
-        foot.addWidget(close_btn)
-        main.addLayout(foot)
-
-
 class MainWindow(QMainWindow):
     RECENT_MIN, RECENT_MAX = 5, 10    # rows on Home; a taller window shows more
     RAIL_WIDTH = 272
-    ACTION_ROW = 38
+    EDITOR_LIST = 220                 # the list beside the Actions and Models forms
     scratchpad_requested = Signal(str, str, str)
     scratch_copied = Signal(str)
     provider_test_requested = Signal(object, str)
@@ -147,7 +93,7 @@ class MainWindow(QMainWindow):
     provider_changed = Signal(str)
     privacy_changed = Signal()
     shortcuts_changed = Signal()
-    HISTORY_PAGE_SIZE = 10
+    HISTORY_PAGE_SIZE = 20
 
     def __init__(self, store, vault):
         super().__init__()
@@ -156,6 +102,9 @@ class MainWindow(QMainWindow):
         self._keep_alive_status: dict[str, str] = {}
         self._history_page = 0
         self._history_ids = None          # ids of a text search, or None when browsing
+        self._history_records = {}        # the page on screen, by id
+        self._history_selected = None     # stays selected when the list is refreshed
+        self._history_open = False        # is the reading pane open
         self._history_token = 0
         self._search_cancel = threading.Event()
         self.search_events = SearchEvents()
@@ -204,7 +153,7 @@ class MainWindow(QMainWindow):
         self._make_providers()
         self._make_privacy()
         self._make_shortcuts()
-        self.personal_layout.addLayout(section_heading("Personalization", "Changes apply straight away."))
+        self.personal_layout.addLayout(page_heading("Personalization", "Changes apply straight away."))
         self.personal_layout.addWidget(PersonalizationPanel(self.store))
         self.navigate(0)
         self.refresh()
@@ -276,6 +225,9 @@ class MainWindow(QMainWindow):
         parent.addWidget(sidebar)
 
     def navigate(self, index):
+        if index == 1 and self.pages.currentIndex() != 1:       # History starts as a plain list
+            self._history_open, self._history_selected = False, None
+            self.history_detail.hide()
         self.pages.setCurrentIndex(index)
         self.nav_buttons[index].setFocus(Qt.OtherFocusReason)
         for i, btn in enumerate(self.nav_buttons):
@@ -301,10 +253,6 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, "home_columns"):
             self._adapt_home()
-        if hasattr(self, "action_columns"):
-            compact = self.width() < 1000
-            self.action_columns.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
-            self._fit_action_list()
 
     def _adapt_home(self):
         # Stack the summary cards below the list when the window is narrow.
@@ -413,10 +361,20 @@ class MainWindow(QMainWindow):
         self.home_layout.addLayout(self.home_columns)
 
     def _make_history(self):
-        self.history_layout.addLayout(section_heading("History", "Find, revisit and reuse your past writing."))
-        toolbar = QHBoxLayout()
+        """The saved results. Choosing one opens it in a pane at the right, which can be resized and closed."""
+        self.history_layout.setAlignment(Qt.Alignment())        # fill the height of the window
+        self.history_layout.setContentsMargins(0, 0, 0, 0)
+        self.history_panes = PaneSplitter(self.store, "history")
+        side = QWidget()
+        side.setMinimumWidth(330)
+        left = QVBoxLayout(side)
+        left.setContentsMargins(0, 14, 0, 0)
+        left.setSpacing(6)
+        tools = QHBoxLayout()
+        tools.setContentsMargins(12, 0, 12, 0)
         self.history_search = QLineEdit()
-        self.history_search.setPlaceholderText("Search text, actions, models...")
+        self.history_search.setPlaceholderText("Search history")
+        self.history_search.setAccessibleName("Search history")
         self.history_search.addAction(icon("search", "mut"), QLineEdit.LeadingPosition)
         self.history_search.setClearButtonEnabled(True)
         self._history_search_timer = QTimer(self)
@@ -424,286 +382,375 @@ class MainWindow(QMainWindow):
         self._history_search_timer.setInterval(250)
         self._history_search_timer.timeout.connect(self._history_query_changed)
         self.history_search.textChanged.connect(lambda _value: self._history_search_timer.start())
-        toolbar.addWidget(self.history_search, 1)
+        tools.addWidget(self.history_search, 1)
         self.history_filter = SelectField()
         self.history_filter.addItem("All statuses", "All")
         for key in STATUS_ORDER:
             self.history_filter.addItem(status_label(key), key)
         self.history_filter.setAccessibleName("Filter by status")
         self.history_filter.currentIndexChanged.connect(lambda _index: self._history_query_changed())
-        toolbar.addWidget(self.history_filter)
-        self.history_layout.addLayout(toolbar)
+        tools.addWidget(self.history_filter)
+        left.addLayout(tools)
+        rows = QVBoxLayout()
+        rows.setContentsMargins(8, 0, 6, 0)
+        self.history_empty = label("", "muted", True)
+        self.history_empty.setContentsMargins(10, 14, 10, 0)
+        self.history_empty.setAlignment(Qt.AlignTop)
+        rows.addWidget(self.history_empty, 1)
+        self.history_list = RowList(TextRowPainter, "Saved results")
+        self.history_list.currentItemChanged.connect(self._history_row_changed)
+        self.history_list.itemClicked.connect(self._open_history_pane)
+        self.history_list.itemActivated.connect(self._open_history_pane)        # Enter
+        BottomFade(self.history_list)
+        rows.addWidget(self.history_list, 1)
+        left.addLayout(rows, 1)
+        left.addWidget(divider())
+        foot = QHBoxLayout()
+        foot.setContentsMargins(14, 0, 10, 6)
+        foot.setSpacing(2)
         self.history_count = label("", "muted")
-        self.history_layout.addWidget(self.history_count)
-        self.history_cards = QVBoxLayout()
-        self.history_cards.setSpacing(12)
-        self.history_layout.addLayout(self.history_cards)
-        self.history_pager = Pager()
-        self.history_pager.page_requested.connect(self.go_to_history_page)
-        self.history_layout.addWidget(self.history_pager)
-        self.history_layout.addStretch()
+        foot.addWidget(self.history_count, 1)
+        self.history_newer = icon_button("chevron-left", "Newer results")
+        self.history_newer.clicked.connect(lambda: self.go_to_history_page(self._history_page - 1))
+        foot.addWidget(self.history_newer)
+        self.history_older = icon_button("chevron", "Older results")
+        self.history_older.clicked.connect(lambda: self.go_to_history_page(self._history_page + 1))
+        foot.addWidget(self.history_older)
+        left.addLayout(foot)
+        self.history_panes.addWidget(side)
+        self.history_detail = RecordView()
+        self.history_detail.copy_requested.connect(lambda record: QApplication.clipboard().setText(record["output_text"]))
+        self.history_detail.reuse_requested.connect(self.reuse_history)
+        self.history_detail.favorite_requested.connect(self.toggle_favorite)
+        self.history_detail.delete_requested.connect(self.delete_history_row)
+        self.history_detail.close_requested.connect(self.close_history_pane)
+        self.history_detail.setMinimumWidth(366)
+        self.history_detail.hide()
+        self.history_panes.addWidget(self.history_detail)
+        self.history_panes.setStretchFactor(1, 1)       # a wider window gives the reading pane the room
+        self.history_layout.addWidget(self.history_panes)
+        QShortcut(QKeySequence("Esc"), self.history_panes, activated=self.close_history_pane,
+                  context=Qt.WidgetWithChildrenShortcut)
+
+    def _open_history_pane(self, *_args):
+        if self.history_list.current_key() is None:
+            return
+        self._history_open = True
+        self._history_row_changed()
+        self.history_list.scrollToItem(self.history_list.currentItem())
+
+    def close_history_pane(self):
+        self._history_open = False
+        self.history_detail.hide()
+        self.history_list.setFocus()
 
     def _make_scratchpad(self):
-        self.scratch_layout.addLayout(section_heading("Scratchpad", "Transform text without leaving your writing workspace."))
-        top, v = surface(22)
-        row = QHBoxLayout()
-        row.addWidget(label("Action", "h3"))
+        self.scratch_layout.setAlignment(Qt.Alignment())        # the two boxes use the height of the window
         self.scratch_action = SelectField()
-        self.scratch_action.setMinimumWidth(220)
-        row.addWidget(self.scratch_action)
-        row.addStretch()
-        v.addLayout(row)
-        v.addWidget(label("Original text", "fieldLabel"))
-        self.scratch_input = QTextEdit()
-        self.scratch_input.setPlaceholderText("Paste or type the text you want to transform...")
-        self.scratch_input.setMinimumHeight(165)
-        v.addWidget(self.scratch_input)
-        v.addWidget(label("Custom instruction (optional; replaces preset instruction)", "fieldLabel"))
-        self.scratch_instruction = QLineEdit()
-        self.scratch_instruction.setPlaceholderText("e.g. Make this more concise and formal")
-        v.addWidget(self.scratch_instruction)
-        go = button("Transform text", True, icon_name="sparkles")
-        go.setMinimumHeight(43)
-        go.clicked.connect(self.submit_scratchpad)
-        v.addWidget(go)
-        self.scratch_layout.addWidget(top)
-        result, v = surface(22)
-        title_row = QHBoxLayout()
-        title_row.addWidget(label("AI result", "h2"))
-        title_row.addStretch()
-        self.scratch_state = label("Ready", "statusGood")
-        title_row.addWidget(self.scratch_state)
-        v.addLayout(title_row)
-        self.scratch_result = QTextEdit()
-        self.scratch_result.setPlaceholderText("Your transformed text will appear here. You can edit it before copying.")
-        self.scratch_result.setMinimumHeight(200)
-        v.addWidget(self.scratch_result)
-        b = QHBoxLayout()
-        copy = button("Copy result", icon_name="copy")
+        self.scratch_action.setMinimumWidth(150)
+        self.scratch_action.setAccessibleName("Action")
+        self.scratch_run = button("Run", True)
+        self.scratch_run.clicked.connect(self.submit_scratchpad)
+        self.scratch_layout.addLayout(page_heading(
+            "Scratchpad", "Work on text without leaving FlowWriter.", self.scratch_action, self.scratch_run))
+        panes = QHBoxLayout()
+        panes.setSpacing(14)
+
+        def pane(title, hint):
+            card, v = surface(18)
+            v.setSpacing(8)
+            head = QHBoxLayout()
+            name = label(title, "eyebrow")
+            name.setMinimumHeight(22)       # the same with and without the state beside it
+            head.addWidget(name)
+            head.addStretch()
+            v.addLayout(head)
+            box = QTextEdit()
+            box.setObjectName("reading")
+            box.setAcceptRichText(False)
+            box.setAccessibleName(title)
+            box.setPlaceholderText(hint)
+            box.document().setDocumentMargin(0)
+            box.setMinimumHeight(170)
+            v.addWidget(box, 1)
+            panes.addWidget(card, 1)
+            return head, box, v
+
+        _head, self.scratch_input, _body = pane("Your text", "Paste or type your text")
+        head, self.scratch_result, body = pane("Result", "Your result appears here")
+        self.scratch_state = label("", "statusGood")
+        self.scratch_state.hide()
+        head.addWidget(self.scratch_state)
+        foot = QHBoxLayout()
+        copy = button("Copy", icon_name="copy")
         copy.clicked.connect(self.copy_scratchpad_result)
-        b.addWidget(copy)
-        use = button("Use result as input", icon_name="reuse")
+        foot.addWidget(copy)
+        use = button("Use result as input")
+        use.setObjectName("textButton")
         use.clicked.connect(lambda: self.scratch_input.setPlainText(self.scratch_result.toPlainText()))
-        b.addWidget(use)
-        b.addStretch()
-        v.addLayout(b)
-        self.scratch_layout.addWidget(result)
-        self.scratch_layout.addStretch()
+        foot.addWidget(use)
+        foot.addStretch()
+        body.addLayout(foot)
+        self.scratch_layout.addLayout(panes, 1)
+        own = QVBoxLayout()
+        own.setSpacing(6)
+        own.addWidget(label("Your own instruction (optional, replaces the action)", "fieldLabel"))
+        self.scratch_instruction = QLineEdit()
+        self.scratch_instruction.setAccessibleName("Your own instruction")
+        self.scratch_instruction.setPlaceholderText("e.g. Make this shorter and more formal")
+        self.scratch_instruction.returnPressed.connect(self.submit_scratchpad)
+        own.addWidget(self.scratch_instruction)
+        self.scratch_layout.addLayout(own)
         self.reload_scratch_actions()
 
+    def _editor_columns(self, rows, page, name):
+        """A list and, beside it, a form with its buttons. Each scrolls by itself; the buttons are always in view.
+
+        Returns the layouts for the form and for what stays below it.
+        """
+        page.setAlignment(Qt.Alignment())               # fill the height of the window
+        page.setContentsMargins(28, 22, 28, 20)
+        panes = PaneSplitter(self.store, name, line=False, gap=18)
+        rows.setMinimumWidth(180)
+        BottomFade(rows)
+        panes.addWidget(rows)
+        card, outer = surface(0)
+        card.setMinimumWidth(380)
+        outer.setContentsMargins(1, 1, 1, 14)
+        outer.setSpacing(0)
+        area = SoftScrollArea("pane")
+        area.setWidgetResizable(True)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setAccessibleName(name.capitalize() + " settings")
+        content = QWidget()
+        content.setObjectName("page")
+        form = QVBoxLayout(content)
+        form.setContentsMargins(18, 17, 18, 10)
+        form.setSpacing(9)
+        area.setWidget(content)
+        outer.addWidget(area, 1)
+        outer.addWidget(divider())
+        foot = QVBoxLayout()
+        foot.setContentsMargins(18, 12, 18, 0)
+        outer.addLayout(foot)
+        panes.addWidget(card)
+        panes.setStretchFactor(1, 1)
+        panes.place(self.EDITOR_LIST)
+        page.addWidget(panes, 1)
+        return form, foot
+
     def _make_actions(self):
-        self.actions_layout.addLayout(section_heading("Actions", "The tools on your wheel and what each one tells the model."))
-        card, v = surface(22)
-        row = QBoxLayout(QBoxLayout.LeftToRight)
-        self.action_columns = row
-        self.action_list = QListWidget()
-        self.action_list.setItemDelegate(SelectionDelegate(self.action_list))
-        self.action_list.setMinimumWidth(220)
-        self.action_list.setIconSize(QSize(26, 26))
-        self.action_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.action_list.currentRowChanged.connect(self.action_selected)
-        row.addWidget(self.action_list, 2, Qt.AlignTop)
-        right = QVBoxLayout()
-        right.addWidget(label("Action name", "fieldLabel"))
+        new = button("New action", icon_name="plus")
+        new.clicked.connect(self.new_action)
+        self.actions_layout.addLayout(page_heading("Actions", "The tools on your wheel and in the command window.", new))
+        self.action_list = RowList(RowPainter, "Actions")
+        self.action_list.currentItemChanged.connect(self.action_selected)
+        form, below = self._editor_columns(self.action_list, self.actions_layout, "actions")
+        form.addWidget(label("Name", "fieldLabel"))
         self.action_name = QLineEdit()
-        right.addWidget(self.action_name)
+        self.action_name.setAccessibleName("Name")
+        form.addWidget(self.action_name)
         prompt_row = QHBoxLayout()
+        prompt_row.setContentsMargins(0, 6, 0, 0)
         prompt_row.addWidget(label("Instruction", "fieldLabel"))
         prompt_row.addStretch()
         self.action_swap = button("Use tested instruction")
+        self.action_swap.setObjectName("textButton")
         self.action_swap.clicked.connect(self.swap_instruction)
         self.action_swap.hide()
         prompt_row.addWidget(self.action_swap)
-        right.addLayout(prompt_row)
+        form.addLayout(prompt_row)
         self.action_prompt = QTextEdit()
-        self.action_prompt.setMinimumHeight(260)
-        right.addWidget(self.action_prompt)
-        right.addWidget(label("Side of the wheel", "fieldLabel"))
+        self.action_prompt.setAcceptRichText(False)
+        self.action_prompt.setTabChangesFocus(True)
+        self.action_prompt.setAccessibleName("Instruction")
+        self.action_prompt.setMinimumHeight(180)
+        BottomFade(self.action_prompt, "field")
+        form.addWidget(self.action_prompt, 1)
+        side = label("Side of the wheel", "fieldLabel")
+        side.setContentsMargins(0, 6, 0, 0)
+        form.addWidget(side)
         self.action_face = SelectField()
+        self.action_face.setAccessibleName("Side of the wheel")
         self.action_face.addItems(["Front", "Back"])
-        right.addWidget(self.action_face)
+        self.action_face.setMinimumWidth(110)
+        form.addWidget(self.action_face, 0, Qt.AlignLeft)
         foot = QHBoxLayout()
-        new = button("New action", icon_name="plus")
-        new.clicked.connect(self.new_action)
-        foot.addWidget(new)
-        delete = button("Delete", icon_name="trash")
-        delete.clicked.connect(self.delete_action)
-        foot.addWidget(delete)
+        foot.setSpacing(8)
+        self.action_delete = button("Delete")
+        self.action_delete.setObjectName("danger")
+        self.action_delete.clicked.connect(self.delete_action)
+        foot.addWidget(self.action_delete)
         foot.addStretch()
-        save = button("Save action", True, icon_name="check")
+        save = button("Save action", True)
         save.clicked.connect(self.save_action)
         foot.addWidget(save)
-        right.addLayout(foot)
-        row.addLayout(right, 5)
-        v.addLayout(row)
-        v.addWidget(label("Every action uses the active model. Scroll on the wheel to switch between its front and back.", "muted", True))
-        self.actions_layout.addWidget(card)
-        self.actions_layout.addStretch()
+        below.addLayout(foot)
         self._actions_cache = []
 
     def _make_providers(self):
-        self.providers_layout.addLayout(section_heading("Models", "Bring any OpenAI-compatible API endpoint or a local model, such as Ollama."))
-        card, v = surface(22)
-        row = QHBoxLayout()
-        row.addWidget(label("Saved provider", "h3"))
-        self.provider_picker = SelectField()
-        self.provider_picker.setMinimumWidth(240)
-        self.provider_picker.setAccessibleName("Saved provider")
-        self.provider_picker.currentIndexChanged.connect(self._provider_picked)
-        row.addWidget(self.provider_picker)
-        row.addStretch()
         new = button("Add provider", icon_name="plus")
         new.clicked.connect(self.new_profile)
-        row.addWidget(new)
-        v.addLayout(row)
-        v.addSpacing(8)
-        v.addWidget(label("Provider name", "fieldLabel"))
-        self.provider_name = QLineEdit()
-        v.addWidget(self.provider_name)
-        v.addWidget(label("OpenAI-compatible API base URL", "fieldLabel"))
-        self.provider_url = QLineEdit()
+        self.providers_layout.addLayout(page_heading(
+            "Models", "Where your text is sent. Any OpenAI-compatible server works, including Ollama.", new))
+        self.provider_list = RowList(StateRowPainter, "Saved providers")
+        self.provider_list.currentItemChanged.connect(self._provider_picked)
+        form, below = self._editor_columns(self.provider_list, self.providers_layout, "models")
+        self.provider_name, self.provider_url, self.provider_model, self.provider_key = (QLineEdit() for _ in range(4))
         self.provider_url.setPlaceholderText("https://api.example.com/v1")
-        v.addWidget(self.provider_url)
-        v.addWidget(label("Model identifier", "fieldLabel"))
-        self.provider_model = QLineEdit()
-        self.provider_model.setPlaceholderText("Any model ID your endpoint accepts")
-        v.addWidget(self.provider_model)
-        v.addWidget(label("API key (if required)", "fieldLabel"))
-        keyrow = QHBoxLayout()
-        self.provider_key = QLineEdit()
+        self.provider_model.setPlaceholderText("Any model name your server accepts")
         self.provider_key.setEchoMode(QLineEdit.Password)
-        self.provider_key.setPlaceholderText("Stored in the operating system keychain")
-        keyrow.addWidget(self.provider_key, 1)
+        for title, edit in (("Name", self.provider_name), ("Server address", self.provider_url), ("Model", self.provider_model)):
+            form.addWidget(label(title, "fieldLabel"))
+            edit.setAccessibleName(title)
+            form.addWidget(edit)
+            form.addSpacing(4)
+        key_head = QHBoxLayout()
+        key_head.addWidget(label("API key, if needed", "fieldLabel"))
+        key_head.addStretch()
+        self.remove_key_button = button("Remove saved key")
+        self.remove_key_button.setObjectName("textButton")
+        self.remove_key_button.clicked.connect(self.remove_saved_key)
+        key_head.addWidget(self.remove_key_button)
+        form.addLayout(key_head)
+        key_row = QHBoxLayout()
+        key_row.setSpacing(12)
+        self.provider_key.setAccessibleName("API key")
+        key_row.addWidget(self.provider_key, 1)
         self.provider_show_key = QCheckBox("Show")
         self.provider_show_key.toggled.connect(self._show_key_toggled)
-        keyrow.addWidget(self.provider_show_key)
-        self.remove_key_button = button("Remove saved key", icon_name="trash")
-        self.remove_key_button.clicked.connect(self.remove_saved_key)
-        keyrow.addWidget(self.remove_key_button)
-        v.addLayout(keyrow)
-        self.provider_stream = QCheckBox("Show the reply as it is written (streaming)")
+        key_row.addWidget(self.provider_show_key)
+        form.addLayout(key_row)
+        form.addWidget(label("A key needs an HTTPS address, or a model on this computer. It is kept in your system's keychain.", "muted", True))
+        form.addSpacing(6)
+        self.provider_stream = QCheckBox()
         self.provider_stream.setChecked(True)
-        v.addWidget(self.provider_stream)
-        self.provider_keep_alive = QCheckBox("Keep model warm in the background")
-        self.provider_keep_alive.setToolTip(
-            "Sends a small test request about every two minutes while FlowWriter runs. "
-            "Hosted providers may charge for these requests."
-        )
-        v.addWidget(self.provider_keep_alive)
+        self.provider_keep_alive = QCheckBox()
+        form.addWidget(options_card(
+            option_row("Show the reply as it is written", "", self.provider_stream),
+            option_row("Keep the model warm", "Sends a small request about every two minutes. Paid services may charge for it.",
+                       self.provider_keep_alive)))
         self.keep_alive_status = label("", "muted", True)
         self.keep_alive_status.hide()
-        v.addWidget(self.keep_alive_status)
-        v.addWidget(label("Keys are never stored in SQLite. HTTP endpoints on the LAN support keyless local models; API keys require HTTPS or localhost.", "muted", True))
+        form.addWidget(self.keep_alive_status)
         for edit in (self.provider_name, self.provider_url, self.provider_model, self.provider_key):
             edit.textEdited.connect(self._mark_provider_dirty)
         self.provider_stream.clicked.connect(self._mark_provider_dirty)
         self.provider_keep_alive.clicked.connect(self._mark_provider_dirty)
         self.provider_keep_alive.toggled.connect(self._show_keep_alive_status)
+        form.addStretch()
         foot = QHBoxLayout()
-        self.test_button = button("Test connection", icon_name="test")
+        foot.setSpacing(8)
+        self.provider_delete = button("Delete")
+        self.provider_delete.setObjectName("danger")
+        self.provider_delete.clicked.connect(self.delete_profile)
+        foot.addWidget(self.provider_delete)
+        self.test_button = button("Test connection")
         self.test_button.clicked.connect(self.test_profile)
         foot.addWidget(self.test_button)
-        delete = button("Delete provider", icon_name="trash")
-        delete.clicked.connect(self.delete_profile)
-        foot.addWidget(delete)
         foot.addStretch()
-        save = button("Save and activate", True, icon_name="check")
+        save = button("Save and use", True)
         save.clicked.connect(self.save_profile)
         foot.addWidget(save)
-        v.addLayout(foot)
         self.provider_status = label("", "muted", True)
-        v.addWidget(self.provider_status)
-        self.providers_layout.addWidget(card)
-        self.providers_layout.addStretch()
+        self.provider_status.hide()
+        below.addWidget(self.provider_status)
+        below.addLayout(foot)
         self._profiles_cache = []
         self._profile_id = ""
         self._key_shown_from_vault = False
 
     def _make_privacy(self):
-        self.privacy_layout.addLayout(section_heading("Privacy", "You control what is stored and when the assistant is active."))
-        card, v = surface(23)
-        v.addWidget(label("Local history", "h2"))
-        self.history_enabled = QCheckBox("Save transformation history")
+        page = self.privacy_layout
+        page.addLayout(page_heading("Privacy", "What is saved on this computer, and where FlowWriter stays out."))
+        self.history_enabled = QCheckBox()
         self.history_enabled.toggled.connect(lambda enabled: self._privacy_set("save_history", enabled))
-        v.addWidget(self.history_enabled)
-        self.private_toggle = QCheckBox("Private mode: never save new transformations")
+        self.private_toggle = QCheckBox()
         self.private_toggle.toggled.connect(lambda enabled: self._privacy_set("private_mode", enabled))
-        v.addWidget(self.private_toggle)
         self.privacy_encryption = label("", "muted", True)
-        v.addWidget(self.privacy_encryption)
-        v.addWidget(label("Excluded window titles (comma-separated)", "fieldLabel"))
-        exclude_row = QHBoxLayout()
+        page.addWidget(options_card(
+            option_row("Save history", self.privacy_encryption, self.history_enabled),
+            option_row("Private mode", "Never save new writing", self.private_toggle)))
+        ignore = QVBoxLayout()
+        ignore.setSpacing(6)
+        ignore.addWidget(label("Ignore windows with these words in the title", "h2"))
+        row = QHBoxLayout()
         self.excluded_titles = QLineEdit()
-        self.excluded_titles.setPlaceholderText("e.g. Password manager, Banking Portal")
-        exclude_row.addWidget(self.excluded_titles, 1)
-        save_excludes = button("Save exclusions")
-        save_excludes.clicked.connect(self.save_exclusions)
-        exclude_row.addWidget(save_excludes)
-        v.addLayout(exclude_row)
-        v.addWidget(label("Selection capture is skipped when a source window title contains one of these phrases. Common password managers are listed until you change this. It is not a guarantee against sensitive fields in other apps.", "muted", True))
-        v.addWidget(label("Storage location", "fieldLabel"))
-        v.addWidget(ElideLabel(str(self.store.path), "muted", Qt.ElideMiddle))
-        self.privacy_layout.addWidget(card)
-        delete_card, p = surface(23)
-        p.addWidget(label("Delete history", "h2"))
-        p.addWidget(label("Remove all saved transformations on this device. This action cannot be undone.", "muted", True))
-        clear = button("Delete all history", icon_name="trash")
-        clear.clicked.connect(self.clear_history)
-        p.addWidget(clear, 0, Qt.AlignLeft)
-        self.privacy_layout.addWidget(delete_card)
-        self.privacy_layout.addStretch()
+        self.excluded_titles.setAccessibleName("Words in window titles to ignore, separated by commas")
+        self.excluded_titles.setPlaceholderText("e.g. Password manager, Banking")
+        self.excluded_titles.returnPressed.connect(self.save_exclusions)
+        row.addWidget(self.excluded_titles, 1)
+        save = button("Save")
+        save.clicked.connect(self.save_exclusions)
+        row.addWidget(save)
+        ignore.addLayout(row)
+        ignore.addWidget(label("Separate them with commas. FlowWriter never reads text there. It cannot recognise password boxes in other windows.", "muted", True))
+        page.addLayout(ignore)
+        saved = QVBoxLayout()
+        saved.setSpacing(8)
+        saved.addWidget(label("Saved history", "h2"))
+        self.clear_button = button("Delete all history")
+        self.clear_button.setObjectName("danger")
+        self.clear_button.clicked.connect(self.clear_history)
+        self.privacy_count = label("", "h3")
+        saved.addWidget(options_card(option_row(self.privacy_count, "This cannot be undone", self.clear_button)))
+        where = QHBoxLayout()
+        where.addWidget(label("Kept in", "muted"))
+        where.addWidget(ElideLabel(str(self.store.path), "muted", Qt.ElideMiddle), 1)
+        saved.addLayout(where)
+        page.addLayout(saved)
+        page.addStretch()
 
     def _make_shortcuts(self):
-        self.shortcuts_layout.addLayout(section_heading("Shortcuts", "Choose how you open the action wheel and the command window."))
-        card, v = surface(23)
-        v.addWidget(label("Action wheel", "h2"))
-        v.addWidget(label("Hold keys and drag-select text", "fieldLabel"))
+        page = self.shortcuts_layout
+        page.addLayout(page_heading("Shortcuts", "How you open FlowWriter on selected text. Changes are saved straight away."))
         self.drag_choice = SelectField()
-        self.drag_choice.setAccessibleName("Hold keys and drag-select text")
         for text, mods in shortcuts.drag_choices():
             self.drag_choice.addItem(text, "+".join(sorted(mods)))
-        self.drag_choice.setMaximumWidth(260)
-        v.addWidget(self.drag_choice)
-        v.addWidget(label("Pick keys other apps do not use with the mouse. Alt + drag selects columns in many editors.", "muted", True))
-        v.addSpacing(10)
-        v.addWidget(label("Command window", "h2"))
-        v.addWidget(label("Global shortcut, with or without selected text", "fieldLabel"))
-        row = QHBoxLayout()
+        self.drag_choice.setMinimumWidth(170)
         self.hotkey_edit = QKeySequenceEdit()
         self.hotkey_edit.setMaximumSequenceLength(1)
-        self.hotkey_edit.setAccessibleName("Global shortcut")
-        self.hotkey_edit.setMaximumWidth(260)
+        self.hotkey_edit.setAccessibleName("Open the command window")
+        self.hotkey_edit.setFixedWidth(170)
+        self.hotkey_off = button("Turn off")
+        self.hotkey_off.setObjectName("textButton")
+        self.hotkey_off.clicked.connect(self._turn_hotkey_off)
+        keys = QWidget()
+        row = QHBoxLayout(keys)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.hotkey_off)
         row.addWidget(self.hotkey_edit)
-        turn_off = button("Turn off")
-        turn_off.clicked.connect(self.hotkey_edit.clear)
-        row.addWidget(turn_off)
-        row.addStretch()
-        v.addLayout(row)
-        v.addWidget(label("Click the box, then press the keys you want. Use two modifier keys (for example Ctrl + Alt) with a letter, number or Space, or one modifier with an F key.", "muted", True))
-        v.addSpacing(6)
-        self.skip_special = QCheckBox("Do not read text in terminals, file managers or on the desktop")
-        v.addWidget(self.skip_special)
+        self.skip_special = QCheckBox()
+        page.addWidget(options_card(
+            option_row("Open the wheel", "Hold these keys and drag over text", self.drag_choice),
+            option_row("Open the command window", "Click the box and press the keys. Works with or without selected text", keys),
+            option_row("Stay out of terminals, file managers and the desktop",
+                       "Reading text there could stop a program or copy files", self.skip_special)))
+        self.shortcut_status = label("", "muted", True)
+        page.addWidget(self.shortcut_status)
         self._shortcut_error = ""
-        # Every change is saved as soon as it is made, so nothing is lost by forgetting "Save shortcuts".
+        # Every change is saved as soon as it is made.
         self.hotkey_edit.editingFinished.connect(lambda: self.save_shortcuts(auto=True))
         self.drag_choice.currentIndexChanged.connect(lambda _i: self.save_shortcuts(auto=True))
         self.skip_special.toggled.connect(lambda _on: self.save_shortcuts(auto=True))
-        v.addWidget(label("The app copies your selection with Ctrl + C (Cmd + C on a Mac). In a terminal that stops the running program, and in a file manager it copies files.", "muted", True))
-        v.addSpacing(8)
-        foot = QHBoxLayout()
+        inside = QVBoxLayout()
+        inside.setSpacing(8)
+        inside.addWidget(label("In FlowWriter", "h2"))
+        page.addLayout(inside)
+        inside.addWidget(options_card(
+            option_row("Replace the selected text", "", keycaps("Ctrl", "Enter")),
+            option_row("Run one of the first five actions", "In the command window", keycaps("Ctrl", "1 to 5")),
+            option_row("Close", "", keycaps("Esc"))))
         reset = button("Reset to defaults")
         reset.clicked.connect(self.reset_shortcuts)
-        foot.addWidget(reset)
-        foot.addStretch()
-        save = button("Save shortcuts", True, icon_name="check")
-        save.clicked.connect(self.save_shortcuts)
-        foot.addWidget(save)
-        v.addLayout(foot)
-        self.shortcut_status = label("", "muted", True)
-        v.addWidget(self.shortcut_status)
-        v.addWidget(label("Changes apply straight away. Esc closes both. On a Mac, allow Accessibility access for mouse and key shortcuts.", "muted", True))
-        self.shortcuts_layout.addWidget(card)
-        self.shortcuts_layout.addStretch()
+        page.addWidget(reset, 0, Qt.AlignLeft)
+        if sys.platform == "darwin":
+            page.addWidget(label("Allow Accessibility access for FlowWriter, or these shortcuts cannot work.", "muted", True))
+        page.addStretch()
+
+    def _turn_hotkey_off(self):
+        self.hotkey_edit.clear()        # clearing the box does not count as editing it, so save here
+        self.save_shortcuts(auto=True)
 
     def _show_shortcut_hint(self):
         self.shortcut_hint.setText(
@@ -721,23 +768,28 @@ class MainWindow(QMainWindow):
         self.skip_special.setChecked(value.skip_special_windows)
         for widget in widgets:
             widget.blockSignals(False)
-        self.shortcut_status.setText(self._shortcut_error or value.describe())
+        self._set_shortcut_status(self._shortcut_error or value.describe(), not self._shortcut_error)
         self._show_shortcut_hint()
 
     def show_shortcut_status(self, text, ok=True):
         """Show the result of applying shortcuts. A failure stays visible until the next successful apply."""
         self._shortcut_error = "" if ok else text
-        self.shortcut_status.setText(text)
+        self._set_shortcut_status(text, ok)
         self._show_shortcut_hint()
         if not ok:
             self.statusBar().showMessage(text, 8000)
+
+    def _set_shortcut_status(self, text, ok):
+        self.shortcut_status.setText(text)
+        self.shortcut_status.setObjectName("muted" if ok else "error")
+        self.shortcut_status.style().polish(self.shortcut_status)
 
     def save_shortcuts(self, auto=False):
         text = self.hotkey_edit.keySequence().toString(QKeySequence.PortableText)
         try:
             hotkey = shortcuts.validate_hotkey(text) if text else ""
         except ValueError as exc:
-            self.shortcut_status.setText(str(exc))
+            self._set_shortcut_status(str(exc), False)
             MessageBox.warning(self, "Shortcut not saved", str(exc))
             if not auto:
                 return
@@ -765,10 +817,13 @@ class MainWindow(QMainWindow):
             item.setChecked(self.store.get_pref(key, "true" if key == "save_history" else "false") == "true")
             item.blockSignals(False)
         self.privacy_encryption.setText(
-            "History content is encrypted; the encryption key is kept in your OS keychain."
+            "Saved text is encrypted and stays on this computer"
             if self.store.cipher else
-            "The system keychain is unavailable. History saving is paused to avoid storing private text unencrypted."
+            "Paused: your system's keychain is not available, so text cannot be encrypted"
         )
+        count = self.store.history_count()
+        self.privacy_count.setText(f"{count:,} saved item{'' if count == 1 else 's'}")
+        self.clear_button.setEnabled(count > 0)
         self._show_private_state(self.private_toggle.isChecked())
         if hasattr(self, "home_privacy_status"):
             private = self.private_toggle.isChecked()
@@ -793,7 +848,6 @@ class MainWindow(QMainWindow):
             self.insights_panel.refresh()
 
     def _show_private_state(self, on):
-        """The sidebar switch reads as a switch: filled and amber when on."""
         self.private_button.setChecked(on)
 
     def save_exclusions(self):
@@ -862,57 +916,55 @@ class MainWindow(QMainWindow):
 
     def _set_scratch_state(self, text, style):
         self.scratch_state.setText(text)
+        self.scratch_state.show()
         self.scratch_state.setObjectName(style)
         self.scratch_state.style().unpolish(self.scratch_state)
         self.scratch_state.style().polish(self.scratch_state)
 
     def load_actions(self):
         self._actions_cache = self.store.actions()
+        selected = self.action_list.current_key()
+        rows = []
+        for face, title in enumerate(("Front of wheel", "Back of wheel")):
+            group = [a for a in self._actions_cache if a.face == face]
+            rows.append(Row(f"{title}, {len(group)} of {MAX_ACTIONS_PER_FACE}", heading=True))
+            rows += [Row(" ".join(a.name.split()), picture=action_tile(a.name), key=a.id) for a in group]
         self.action_list.blockSignals(True)
-        oldid = self.action_list.currentItem().data(Qt.UserRole) if self.action_list.currentItem() else ""
-        self.action_list.clear()
-        selected_idx = 0
-        for i, item in enumerate(self._actions_cache):
-            from PySide6.QtWidgets import QListWidgetItem
-            entry = QListWidgetItem(action_tile(item.name), item.name)
-            entry.setData(Qt.UserRole, item.id)
-            entry.setSizeHint(QSize(0, self.ACTION_ROW))      # Windows' own style draws much taller rows
-            self.action_list.addItem(entry)
-            if item.id == oldid:
-                selected_idx = i
+        self.action_list.fill(rows)
+        if not self.action_list.select(selected) and self.action_list.keys():
+            self.action_list.select(self.action_list.keys()[0])
         self.action_list.blockSignals(False)
-        self._fit_action_list()
-        if self._actions_cache:
-            self.action_list.setCurrentRow(selected_idx)
+        self.action_selected()
         self.reload_scratch_actions()
 
-    def _fit_action_list(self):
-        """Show whole rows only: every action when there is room beside the form, five when stacked above it."""
-        rows = max(self.action_list.count(), 1)
-        self.action_list.setFixedHeight((min(rows, 5) if self.width() < 1000 else rows) * self.ACTION_ROW)
+    def _current_action(self):
+        """The saved action that is selected, or None while a new one is being written."""
+        key = self.action_list.current_key()
+        return next((a for a in self._actions_cache if a.id == key), None)
 
-    def action_selected(self, index):
-        if 0 <= index < len(self._actions_cache):
-            item = self._actions_cache[index]
-            self.action_name.setText(item.name)
-            self.action_prompt.setPlainText(item.prompt)
-            self.action_face.setCurrentIndex(item.face)
-            tested = RECOMMENDED_PROMPTS.get(item.id)
-            saved = self.store.get_pref("previous_prompt:" + item.id)
-            self.action_swap.setVisible(bool(tested and (item.prompt != tested or saved)))
-            if item.prompt == tested:
-                self.action_swap.setText("Restore my instruction")
-                self.action_swap.setToolTip("Bring back the instruction you used before.")
-            else:
-                self.action_swap.setText("Use tested instruction")
-                self.action_swap.setToolTip("Switch to FlowWriter's own instruction. Yours is kept, so you can restore it.")
+    def action_selected(self, *_args):
+        item = self._current_action()
+        self.action_delete.setEnabled(item is not None)
+        if item is None:
+            return
+        self.action_name.setText(item.name)
+        self.action_prompt.setPlainText(item.prompt)
+        self.action_face.setCurrentIndex(item.face)
+        tested = RECOMMENDED_PROMPTS.get(item.id)
+        saved = self.store.get_pref("previous_prompt:" + item.id)
+        self.action_swap.setVisible(bool(tested and (item.prompt != tested or saved)))
+        if item.prompt == tested:
+            self.action_swap.setText("Restore my instruction")
+            self.action_swap.setToolTip("Bring back the instruction you used before.")
+        else:
+            self.action_swap.setText("Use tested instruction")
+            self.action_swap.setToolTip("Switch to FlowWriter's own instruction. Yours is kept, so you can restore it.")
 
     def swap_instruction(self):
         """Switch a built-in action between the user's instruction and the tested one."""
-        index = self.action_list.currentRow()
-        if not (0 <= index < len(self._actions_cache)):
+        item = self._current_action()
+        if item is None:
             return
-        item = self._actions_cache[index]
         tested, key = RECOMMENDED_PROMPTS[item.id], "previous_prompt:" + item.id
         if item.prompt == tested:
             prompt = self.store.get_pref(key)
@@ -925,7 +977,6 @@ class MainWindow(QMainWindow):
         self.action_changed.emit()
 
     def new_action(self):
-        self.action_list.clearSelection()
         self.action_list.setCurrentRow(-1)
         self.action_swap.hide()
         self.action_name.clear()
@@ -939,24 +990,23 @@ class MainWindow(QMainWindow):
         if not name or not prompt:
             MessageBox.warning(self, "Invalid action", "Action name and instruction are required.")
             return
-        index = self.action_list.currentRow()
-        action_id = self._actions_cache[index].id if 0 <= index < len(self._actions_cache) else make_id()
+        old = self._current_action()
+        action_id = old.id if old else make_id()
         face = self.action_face.currentIndex()
         count = len([a for a in self.store.actions() if a.face == face and a.id != action_id])
         if count >= MAX_ACTIONS_PER_FACE:
             MessageBox.warning(self, "Action limit", f"Each side of the wheel holds {MAX_ACTIONS_PER_FACE} actions. Move or delete another action first.")
             return
-        old = next((a for a in self._actions_cache if a.id == action_id), None)
         position = old.position if old and old.face == face else count
         self.store.save_action(Action(action_id, name, prompt, face, position))
         self.load_actions()
+        self.action_list.select(action_id)
         self.action_changed.emit()
 
     def delete_action(self):
-        index = self.action_list.currentRow()
-        if not (0 <= index < len(self._actions_cache)):
+        item = self._current_action()
+        if item is None:
             return
-        item = self._actions_cache[index]
         if MessageBox.question(self, "Delete action", f"Delete '{item.name}'?", MessageBox.Yes | MessageBox.No, MessageBox.No) != MessageBox.Yes:
             return
         self.store.delete_action(item.id)
@@ -965,14 +1015,14 @@ class MainWindow(QMainWindow):
 
     def load_profiles(self):
         self._profiles_cache = self.store.profiles()
-        self.provider_picker.blockSignals(True)
-        self.provider_picker.clear()
-        for p in self._profiles_cache:
-            self.provider_picker.addItem(p.name, p.id)
-        ix = self.provider_picker.findData(self._profile_id or self.store.get_pref("active_profile"))
-        self.provider_picker.setCurrentIndex(max(ix, 0))
-        self.provider_picker.blockSignals(False)
-        self.profile_selected(self.provider_picker.currentIndex())
+        active = self.store.get_pref("active_profile")
+        self.provider_list.blockSignals(True)
+        self.provider_list.fill([Row(p.name, "In use" if p.id == active else "Not in use", hint="on" if p.id == active else "", key=p.id)
+                                 for p in self._profiles_cache])
+        if not self.provider_list.select(self._profile_id or active) and self._profiles_cache:
+            self.provider_list.select(self._profiles_cache[0].id)
+        self.provider_list.blockSignals(False)
+        self.profile_selected()
 
     def _mark_provider_dirty(self, *_):
         self._provider_dirty = True
@@ -984,14 +1034,24 @@ class MainWindow(QMainWindow):
             self, "Unsaved changes", "Discard the changes you made to this provider?",
             MessageBox.Yes | MessageBox.No, MessageBox.No) == MessageBox.Yes
 
-    def _provider_picked(self, index):
+    def _provider_picked(self, *_args):
         """The user chose another saved provider; do not silently drop unsaved edits."""
-        if not self._confirm_discard():
-            self.provider_picker.blockSignals(True)
-            self.provider_picker.setCurrentIndex(max(self.provider_picker.findData(self._profile_id), 0))
-            self.provider_picker.blockSignals(False)
+        if self.provider_list.current_key() is None:
             return
-        self.profile_selected(index)
+        if not self._confirm_discard():
+            # Go back once this change has finished, or the list would keep the new row highlighted.
+            QTimer.singleShot(0, self._reselect_provider)
+            return
+        self.profile_selected()
+
+    def _reselect_provider(self):
+        self.provider_list.blockSignals(True)
+        self.provider_list.select(self._profile_id)
+        self.provider_list.blockSignals(False)
+
+    def _show_provider_status(self, text):
+        self.provider_status.setText(text)
+        self.provider_status.setVisible(bool(text))
 
     def _show_key_toggled(self, checked):
         self.provider_key.setEchoMode(QLineEdit.Normal if checked else QLineEdit.Password)
@@ -1007,7 +1067,7 @@ class MainWindow(QMainWindow):
         saved = bool(self._profile_id and self.vault.get("provider-" + self._profile_id))
         self.provider_key.setPlaceholderText(
             "A key is saved in the keychain. Leave empty to keep it." if saved
-            else "Stored in the operating system keychain")
+            else "Leave empty for most local models")
         self.remove_key_button.setVisible(saved)
 
     def remove_saved_key(self):
@@ -1021,16 +1081,20 @@ class MainWindow(QMainWindow):
         self._key_shown_from_vault = False
         self._refresh_key_controls()
         self.provider_changed.emit(self._profile_id)
-        self.provider_status.setText("Saved key removed.")
+        self._show_provider_status("Saved key removed.")
 
-    def profile_selected(self, index):
-        if not (0 <= index < len(self._profiles_cache)):
+    def profile_selected(self):
+        """Fill the form with the selected provider. This does not start using it; Save and use does."""
+        key = self.provider_list.current_key()
+        p = next((p for p in self._profiles_cache if p.id == key), None)
+        if p is None:
             return
-        p = self._profiles_cache[index]
         self._profile_id = p.id
         self.provider_name.setText(p.name)
         self.provider_url.setText(p.base_url)
         self.provider_model.setText(p.model)
+        for box in (self.provider_name, self.provider_url, self.provider_model):
+            box.setCursorPosition(0)       # a long address shows its start
         self.provider_key.clear()          # the saved key stays in the keychain until asked for
         self._key_shown_from_vault = False
         self.provider_show_key.blockSignals(True)
@@ -1042,17 +1106,19 @@ class MainWindow(QMainWindow):
         self._show_keep_alive_status()
         self._refresh_key_controls()
         self._provider_dirty = False
-        self.provider_status.setText("Active" if p.id == self.store.get_pref("active_profile") else "Saved provider")
+        self.provider_delete.setEnabled(True)
+        self._show_provider_status("")
 
     def new_profile(self):
         if not self._confirm_discard():
             return
         self._profile_id = ""
-        self.provider_picker.blockSignals(True)
-        self.provider_picker.setCurrentIndex(-1)
-        self.provider_picker.blockSignals(False)
+        self.provider_list.blockSignals(True)
+        self.provider_list.setCurrentRow(-1)
+        self.provider_list.blockSignals(False)
+        self.provider_delete.setEnabled(False)
         self.provider_name.clear()
-        self.provider_url.setText("https://api.example.com/v1")
+        self.provider_url.clear()
         self.provider_model.clear()
         self.provider_key.clear()
         self._key_shown_from_vault = False
@@ -1061,7 +1127,8 @@ class MainWindow(QMainWindow):
         self._show_keep_alive_status()
         self._refresh_key_controls()
         self._provider_dirty = False
-        self.provider_status.setText("New provider")
+        self._show_provider_status("")
+        self.provider_name.setFocus()
 
     def _form_profile(self):
         name = self.provider_name.text().strip()
@@ -1103,7 +1170,7 @@ class MainWindow(QMainWindow):
             self._provider_dirty = False
             self.load_profiles()
             self.provider_changed.emit(p.id)
-            self.provider_status.setText("Saved & active." + (" API key is session-only (keychain unavailable)." if typed and not persisted else ""))
+            self._show_provider_status("Saved and in use." + (" API key is session-only (keychain unavailable)." if typed and not persisted else ""))
         except ValueError as exc:
             MessageBox.warning(self, "Invalid configuration", str(exc))
 
@@ -1128,7 +1195,7 @@ class MainWindow(QMainWindow):
         try:
             p = self._form_profile()
             key = self.provider_key.text().strip() or (self.vault.get("provider-" + self._profile_id) if self._profile_id else "")
-            self.provider_status.setText("Testing connection...")
+            self._show_provider_status("Testing connection...")
             self.test_button.setEnabled(False)
             self.provider_test_requested.emit(p, key)
         except ValueError as exc:
@@ -1136,7 +1203,7 @@ class MainWindow(QMainWindow):
 
     def test_finished(self, message, ok):
         self.test_button.setEnabled(True)
-        self.provider_status.setText(message)
+        self._show_provider_status(message)
         if not ok:
             MessageBox.warning(self, "Connection test failed", message)
 
@@ -1179,7 +1246,7 @@ class MainWindow(QMainWindow):
             if i:
                 self.home_recent.addWidget(divider())
             entry = RecentEntry(r)
-            entry.opened.connect(lambda row=r: HistoryDialog(row, self).exec())
+            entry.opened.connect(lambda row=r: self.open_in_history(row))
             entry.copied.connect(lambda row=r: QApplication.clipboard().setText(row["output_text"]))
             self.home_recent.addWidget(entry)
         self.home_empty.setVisible(not records)
@@ -1240,8 +1307,22 @@ class MainWindow(QMainWindow):
 
     def go_to_history_page(self, page):
         self._history_page = max(0, int(page))
+        self._history_selected = None       # start at the top of the new page
         self._show_history_page()
-        self.history.verticalScrollBar().setValue(0)
+
+    def open_in_history(self, record):
+        """Show one of the newest results in History, whatever was searched for there before."""
+        for control in (self.history_search, self.history_filter):
+            control.blockSignals(True)
+        self.history_search.clear()
+        self.history_filter.setCurrentIndex(0)
+        for control in (self.history_search, self.history_filter):
+            control.blockSignals(False)
+        self._history_page = 0
+        self.navigate(1)
+        self.history_list.select(record["id"])
+        self._open_history_pane()
+        self.history_list.setFocus()
 
     def _show_history_page(self):
         size = self.HISTORY_PAGE_SIZE
@@ -1255,50 +1336,55 @@ class MainWindow(QMainWindow):
             records = self.store.history_rows(self._history_ids[start:start + size])
         else:
             records = self.store.history_page(limit=size, offset=start, status=status) if total else []
-        self._render_history(records, total, page_count, start)
+        self._render_history(records, total, page_count)
 
-    def _render_history(self, records, total, page_count, start):
+    def _render_history(self, records, total, page_count):
         searching = self._history_ids is not None
-        self._clear_layout(self.history_cards)
-        self.history_count.setText(f"{total:,} " + ("matching entries" if searching else "saved entries"))
-        if not records:
-            self.history_cards.addWidget(label("No matching records. Your future transformations will appear here.", "muted", True))
+        _query, status = self._history_filters()
+        text = f"{total:,} {'matching' if searching or status != 'All' else 'saved'} item{'' if total == 1 else 's'}"
+        self.history_count.setText(text + (f", page {self._history_page + 1:,} of {page_count:,}" if page_count > 1 else ""))
+        for control, usable in ((self.history_newer, self._history_page > 0),
+                                (self.history_older, self._history_page < page_count - 1)):
+            control.setVisible(page_count > 1)
+            control.setEnabled(usable)
+        self.history_empty.setText("Nothing matches. Try another word or status." if searching or status != "All" else
+                                   "Nothing saved yet. Your results will appear here.")
+        self.history_empty.setVisible(not records)
+        self.history_list.setVisible(bool(records))
+        rows, day = [], ""
         for record in records:
-            card, v = surface(17)
-            heading = QHBoxLayout()
-            heading.setSpacing(10)
-            heading.addWidget(IconView(action_tile(record["action"]), 26))
-            heading.addWidget(ElideLabel(record["action"], "h3"), 1)
-            heading.addWidget(label(status_label(record["status"]), "chip"))
-            heading.addWidget(label(time_text(record["created_at"]), "muted"))
-            v.addLayout(heading)
-            excerpt = ReadableText(truncated(record["output_text"] or record["input_text"], 300))
-            excerpt.setObjectName("body")
-            v.addWidget(excerpt)
-            footer = QHBoxLayout()
-            footer.addWidget(ElideLabel(record["source_app"], "muted"), 1)
-            inspect = button("View", icon_name="arrow-up")
-            inspect.clicked.connect(lambda checked=False, r=record: HistoryDialog(r, self).exec())
-            footer.addWidget(inspect)
-            reuse = button("Reuse", icon_name="reuse")
-            reuse.clicked.connect(lambda checked=False, r=record: self.reuse_history(r))
-            footer.addWidget(reuse)
-            copy = button("Copy", icon_name="copy")
-            copy.clicked.connect(lambda checked=False, r=record: QApplication.clipboard().setText(r["output_text"]))
-            footer.addWidget(copy)
-            star = icon_button("star", "Remove from favorites" if record["is_favorite"] else "Add to favorites")
-            if record["is_favorite"]:
-                star.setIcon(icon("star", "acc", "fill"))
-            star.setCheckable(True)
-            star.setChecked(bool(record["is_favorite"]))
-            star.clicked.connect(lambda checked=False, r=record: self.toggle_favorite(r))
-            footer.addWidget(star)
-            delete = icon_button("trash", "Delete this history entry")
-            delete.clicked.connect(lambda checked=False, r=record: self.delete_history_row(r))
-            footer.addWidget(delete)
-            v.addLayout(footer)
-            self.history_cards.addWidget(card)
-        self.history_pager.set_state(self._history_page, page_count, start + 1, start + len(records), total)
+            if (new_day := day_text(record["created_at"])) != day:
+                day = new_day
+                rows.append(Row(day, heading=True))
+            words = " ".join((record["output_text"] or record["input_text"])[:400].split())
+            rows.append(Row(words, picture=action_tile(record["action"]), hint=clock_text(record["created_at"]), key=record["id"]))
+        self._history_records = {record["id"]: record for record in records}
+        keys, before = self.history_list.keys(), self._history_selected
+        selected = before
+        if self._history_open and records and selected not in self._history_records:
+            # A deleted entry: take the one that moved into its place. Otherwise start at the top.
+            place = keys.index(before) if before in keys else 0
+            selected = records[min(place, len(records) - 1)]["id"]
+        position = self.history_list.verticalScrollBar().value()
+        self.history_list.blockSignals(True)
+        self.history_list.fill(rows)
+        self.history_list.select(selected)
+        if before in self._history_records and before in keys:
+            self.history_list.verticalScrollBar().setValue(position)
+        elif rows and selected in (None, records[0]["id"]):
+            self.history_list.scrollToTop()
+        self.history_list.blockSignals(False)
+        self._history_row_changed()
+
+    def _history_row_changed(self, *_args):
+        self._history_selected = self.history_list.current_key()
+        if self._history_open:
+            self.history_detail.show_record(self._history_records.get(self._history_selected))
+            if self._history_selected is None:              # nothing matches the search
+                self.history_detail.hide()
+            elif self.history_detail.isHidden():
+                self.history_panes.place(self.history_panes.width() * .42)
+                self.history_detail.show()
 
     def toggle_favorite(self, record):
         self.store.favorite(record["id"], not record["is_favorite"])
@@ -1310,12 +1396,14 @@ class MainWindow(QMainWindow):
             self.refresh()
 
     def reuse_history(self, record):
+        """Put an earlier text back in the Scratchpad with the same action."""
         self.navigate(2)
         self.scratch_input.setPlainText(record["input_text"])
-        self.scratch_instruction.setText(record["instruction"])
         index = self.scratch_action.findText(record["action"])
         if index >= 0:
             self.scratch_action.setCurrentIndex(index)
+        # The box replaces the action's own instruction, so fill it only when there is no such action.
+        self.scratch_instruction.setText("" if index >= 0 else record["instruction"])
         self.scratch_input.setFocus()
 
     def closeEvent(self, event):
