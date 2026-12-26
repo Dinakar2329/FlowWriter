@@ -12,7 +12,7 @@ An open-source, local-first desktop writing assistant. Hold a key and drag-selec
 
 > Inspired by voice tools like [Wispr Flow](https://wisprflow.ai), but for text you have already written. It is an independent project and is not affiliated with Wispr Flow.
 
-> **Status: v0.9, preview.** Developed and tested on Windows only. macOS and Linux are untested, so treat them as experimental. Several features are Windows-only for now: direct "replace" (other systems copy the result instead), skipping terminals and file managers, and the shortcut-clash warning. The Windows build is unsigned. See [platform support](docs/PLATFORMS.md).
+> **Status: v0.10, preview.** Developed and tested on Windows only. macOS and Linux are untested, so treat them as experimental. Several features are Windows-only for now: direct "replace" (other systems copy the result instead), skipping terminals and file managers, and the shortcut-clash warning. The Windows build is unsigned. See [platform support](docs/PLATFORMS.md).
 
 ## Features
 
@@ -59,10 +59,10 @@ On macOS, allow Accessibility access for the app or terminal you launch it from.
 
 ## Connect a model
 
-1. Open **Providers**.
+1. Open **Models**.
 2. Use the default `Local Ollama` profile, or click **Add provider**.
 3. Enter the base URL (usually ending in `/v1`), a model ID and an optional API key.
-4. Click **Test connection**, then **Save and activate**.
+4. Click **Test connection**, then **Save and use**.
 
 | Service | Base URL | Model ID |
 |---|---|---|

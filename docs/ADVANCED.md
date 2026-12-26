@@ -5,7 +5,7 @@ encryption keys, a zero-cost test server, and building the executable.
 
 ## Text selection flow
 
-By default **hold Ctrl (Cmd on macOS) while drag-selecting text** (20+ pixels), or press `Ctrl + Alt + Space` (`Cmd + Option + Space` on macOS) after a selection. Both can be changed or turned off in **Shortcuts**: pick another modifier combination for hold-and-drag, record your own global key, and choose whether terminals, file managers and the desktop are skipped (they are by default). Changes apply straight away. The circular wheel appears, actions can be changed in the Actions screen, and its center opens Custom Prompt.
+By default **hold Ctrl (Cmd on macOS) while drag-selecting text** (20+ pixels), or press `Ctrl + Alt + Space` (`Cmd + Option + Space` on macOS) for the command window, with or without a selection. Both can be changed or turned off in **Shortcuts**: pick another modifier combination for hold-and-drag, record your own global key, and choose whether terminals, file managers and the desktop are skipped (they are by default). Changes apply straight away. Hold-and-drag opens the wheel; its centre takes your own instruction. Actions can be changed on the Actions page.
 
 When the model finishes, you may revise the text before choosing:
 
@@ -99,11 +99,11 @@ The bundled executable accepts `--smoke-test` for an offscreen check using dispo
 
 The GitHub Actions workflow tests and builds the app on Windows, macOS and Linux for every push and pull request, and keeps each build as a downloadable artifact.
 
-To publish a release, push a version tag:
+To publish a release, write its notes as the first section of `RELEASE_NOTES.md`, set the version in `pyproject.toml` and `flowwriter/__init__.py`, and push a version tag:
 
 ```bash
-git tag v0.9.0
-git push origin v0.9.0
+git tag v0.10.0
+git push origin v0.10.0
 ```
 
-When all three builds pass, the workflow creates a **pre-release** with the three zip files attached (`FlowWriterStudio-Windows.zip`, `-macOS.zip`, `-Linux.zip`). The builds are unsigned, so Windows may show a SmartScreen warning. Edit the release notes on GitHub if you want to say more.
+When all three builds pass, the workflow creates a **pre-release** with the three zip files attached (`FlowWriterStudio-Windows.zip`, `-macOS.zip`, `-Linux.zip`). The builds are unsigned, so Windows may show a SmartScreen warning. The first section of `RELEASE_NOTES.md` becomes the text of the release.

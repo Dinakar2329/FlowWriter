@@ -65,6 +65,9 @@ jobs:
     permissions:
       contents: write       # the only job that may write: it creates the release
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: FlowWriterStudio-*
@@ -73,8 +76,7 @@ jobs:
       - name: Create a pre-release with the builds attached
         env:
           GH_TOKEN: ${{ github.token }}
-          NOTES: >-
-            Unsigned preview builds. Windows is the tested platform; macOS and Linux builds are experimental.
-            Windows may show a SmartScreen warning because the app is not code-signed.
         run: |
-          gh release create "$GITHUB_REF_NAME" release-files/*.zip --repo "$GITHUB_REPOSITORY" --prerelease --generate-notes --notes "$NOTES"
+          # The first section of the file is about this version.
+          awk '/^# /{n++; next} n==1' RELEASE_NOTES.md > notes.md
+          gh release create "$GITHUB_REF_NAME" release-files/*.zip --repo "$GITHUB_REPOSITORY" --prerelease --generate-notes --notes-file notes.md

@@ -1,3 +1,45 @@
+# FlowWriter Studio v0.10.0
+
+A new look, a chat with your own model, guided replies, and much better results from small local models.
+
+## New
+
+- **Reply.** Select a message you received. FlowWriter lists what it asks, takes a few words from you and drafts the answer. Questions you did not answer stay in the draft as marked gaps, such as `[name]`. A reply can be copied; it never replaces the message.
+- **Chat** with your own model. Start from selected text, a finished result or an empty page. Chats are encrypted and grouped by date. When a chat gets too long for the model, FlowWriter says so instead of losing the beginning silently.
+- **Command window** on the global key: find any action or page by name, or type your own instruction. Results open beside the original text.
+- **Summaries in sections**, with what is needed from you first.
+- **Personalization:** light, dark or the same as Windows, three fonts and two icon styles.
+- **Keep model warm** (optional, off by default) for local servers that unload idle models.
+
+## Better
+
+- **Rephrase and Summarize** have new instructions, tested with a small local model. Rephrase corrects the English and keeps your words. Changed words are marked in the result.
+- **Cut-off warning.** When a long text may not fit in the model's memory, the result says that part of it can be missing.
+- **New design** for every page, the action wheel and the result card. Lists and forms scroll on their own and can be resized.
+- Starting FlowWriter again opens the running app instead of a second one.
+
+## Fixed
+
+- Ctrl+Enter on the result card could go to the original app and send the message there. The card now takes the keyboard when it opens.
+- Internal tags such as `<source_...>` no longer appear in results.
+- Unsaved edits on the Actions page are kept when you leave the page.
+- Turning the global shortcut off is now saved.
+- Cancelling a custom instruction no longer marks the result before it as discarded.
+
+## Before you upgrade
+
+- **You cannot go back to v0.9.0 with the same data.** Your history, actions and settings are upgraded on the first start, and v0.9.0 cannot open them afterwards. To keep a way back, quit FlowWriter and copy its data folder first (see the [advanced guide](https://github.com/Dinakar2329/FlowWriter/blob/main/docs/ADVANCED.md)).
+- **The global key now opens the command window**, not the wheel. Hold-and-drag still opens the wheel.
+- Built-in actions you never edited get the new instructions. An unedited **Improve** is replaced by **Prompt**, and **Reply** is added if there is room. Actions you edited stay as they are.
+- Quit the old version from the system tray before you start the new one.
+
+## Known limits
+
+- This is a preview. **Windows is the tested platform.** macOS and Linux builds pass the automated tests but have not been tried by hand, and they copy results instead of replacing text.
+- The builds are not code-signed, so Windows may show a SmartScreen warning.
+- Small models can change the meaning of a sentence. Read every result before you use it.
+- Reply finds questions with rules for English and can miss an unusual one. It has not been tested with real text from Outlook or Teams yet.
+
 # FlowWriter Studio v0.9.0 — desktop source release candidate
 
 ## Latest changes
