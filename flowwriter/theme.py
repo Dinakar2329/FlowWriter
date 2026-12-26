@@ -32,7 +32,7 @@ MODES = ("system", "light", "dark")
 FONTS = {  # key: (name shown, font families tried in order)
     "inter": ("Inter", ["Inter", "Segoe UI", "Arial"]),
     "geist": ("Geist", ["Geist", "Segoe UI", "Arial"]),
-    "segoe": ("Segoe UI", ["Segoe UI Variable Text", "Segoe UI", "Arial"]),
+    "segoe": ("Segoe UI", ["Segoe UI Variable Text", "Segoe UI", "Inter", "Arial"]),
 }
 ICON_STYLES = ("colour", "quiet")
 DEFAULTS = {"mode": "system", "font": "inter", "icons": "colour"}

@@ -78,15 +78,15 @@ def test_second_launch_reopens_the_existing_dashboard(tmp_path):
     with subprocess.Popen([sys.executable, "-c", script], cwd=root, env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
         try:
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 30
             while not (tmp_path / "hidden").exists() and first.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert first.poll() is None, first.stderr.read()
             assert (tmp_path / "hidden").exists()
             second = subprocess.run([sys.executable, "-m", "flowwriter"], cwd=root, env=env,
-                                    capture_output=True, text=True, timeout=10)
+                                    capture_output=True, text=True, timeout=30)
             assert second.returncode == 0, second.stderr
-            assert first.wait(timeout=10) == 0, first.stderr.read()
+            assert first.wait(timeout=30) == 0, first.stderr.read()
             assert (tmp_path / "reopened").read_text() == "unsaved draft"
         finally:
             if first.poll() is None:

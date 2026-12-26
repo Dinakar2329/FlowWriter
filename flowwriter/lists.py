@@ -125,6 +125,13 @@ class RowList(QListWidget):
                 item.setToolTip(row.name[:1000])
             self.addItem(item)
 
+    def keyPressEvent(self, event) -> None:
+        # On macOS Qt uses Enter to rename a row and never reports it, so report it here on every system.
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.currentItem():
+            self.itemActivated.emit(self.currentItem())
+            return
+        super().keyPressEvent(event)
+
     def current_key(self):
         item = self.currentItem()
         return item.data(Qt.UserRole).key if item else None

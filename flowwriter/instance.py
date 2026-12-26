@@ -30,7 +30,7 @@ class AppInstance:
             self.activation.mkdir(exist_ok=True)
         except OSError as exc:
             raise RuntimeError("FlowWriter Studio is already running. Open it from the system tray.") from exc
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 6
         while self.activation.is_dir():
             # If the existing instance quit before acknowledging, let this launch take over.
             if self.lock.tryLock(0):
@@ -47,8 +47,8 @@ class AppInstance:
         def reopen():
             if not self.activation.is_dir():
                 return
+            self.activation.rmdir()     # answer first: opening the window can take longer than the other launch waits
             activate()
-            self.activation.rmdir()
 
         self.watcher.directoryChanged.connect(reopen)
         if not self.watcher.addPath(str(self.directory)):
