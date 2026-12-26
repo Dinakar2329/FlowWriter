@@ -1,12 +1,14 @@
 from __future__ import annotations
+from contextlib import closing
+import sqlite3
+
 from cryptography.fernet import Fernet
 from flowwriter.storage import Store
-from flowwriter.domain import Action, Provider
+from flowwriter.domain import Action, Provider, PRESETS, PROMPT_ACTION
 
 
 def test_encrypted_history_and_readback(tmp_path):
     store = Store(tmp_path / "a" / "app.sqlite", Fernet(Fernet.generate_key()))
-    assert len(store.actions()) == 13  # 12 presets + Prompt
     assert store.active_profile().name == "Local Ollama"
     key_phrase = "internal private text 🚀"
     rid = store.log_action("Refine", source_app="Private Deal Room", input_text=key_phrase, output_text="Hello world", instruction="Be clear")
@@ -44,12 +46,14 @@ def test_actions_profiles_delete_and_reopen(tmp_path):
     cipher = Fernet(Fernet.generate_key())
     store = Store(path, cipher)
     store.save_action(Action("a2", "Translate", "Translate to Hindi.", 1, 3))
-    store.save_profile(Provider("p2", "Remote", "https://example.org/v1", "any-id", False))
+    store.save_profile(Provider("p2", "Remote", "https://example.org/v1", "any-id", False, keep_alive=True))
     store.set_pref("active_profile", "p2")
     store.log_action("Translate", input_text="hello", output_text="नमस्ते")
     store.close()
     store = Store(path, cipher)
     assert store.active_profile().model == "any-id"
+    assert store.active_profile().keep_alive
+    assert not next(p for p in store.profiles() if p.id == "local-default").keep_alive
     assert any(a.name == "Translate" for a in store.actions())
     assert store.recent()[0]["output_text"] == "नमस्ते"
     store.delete_profile("p2")
@@ -168,41 +172,67 @@ def test_a_page_decrypts_only_its_own_rows(tmp_path, monkeypatch):
     store.close()
 
 
-def _old_v1_db(path, cipher):
-    """A database as the previous release left it: 12 presets, user_version 1, no Prompt."""
-    store = Store(path, cipher)
-    with store.conn:
-        store.conn.execute("DELETE FROM actions WHERE id='built-in-prompt'")
-        store.conn.execute("PRAGMA user_version=1")
-    store.close()
+def _legacy_db(path, version, *, custom_prompt=False):
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript("""
+            CREATE TABLE profiles (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL,
+                model TEXT NOT NULL, stream INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE actions (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL,
+                face INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO profiles VALUES ('saved', 'Existing provider', 'http://localhost:11434/v1', 'local-model', 1, '');
+        """)
+        conn.executemany("INSERT INTO actions VALUES (?,?,?,?,?)", (
+            (f"built-in-{index}", name, prompt, index // 6, index % 6)
+            for index, (name, prompt) in enumerate(PRESETS)
+        ))
+        if version == 2:
+            conn.execute("INSERT INTO actions VALUES (?,?,?,?,?)", ("built-in-prompt", *PROMPT_ACTION, 0, 6))
+        if custom_prompt:
+            conn.execute("INSERT INTO actions VALUES ('mine', 'prompt', 'My own wording', 1, 6)")
+        conn.execute("PRAGMA user_version=2" if version == 2 else "PRAGMA user_version=1")
 
 
-def test_prompt_action_is_added_to_the_front_of_an_existing_database_once(tmp_path):
-    cipher = Fernet(Fernet.generate_key())
-    path = tmp_path / "old.sqlite"
-    _old_v1_db(path, cipher)
-    store = Store(path, cipher)
-    prompts = [a for a in store.actions() if a.name == "Prompt"]
-    assert len(prompts) == 1 and prompts[0].face == 0 and prompts[0].position == 6
-    assert "do NOT answer it" in prompts[0].prompt and "## Output format" in prompts[0].prompt
-    store.delete_action(prompts[0].id)       # the user removes it: it must stay removed
-    store.close()
-    store = Store(path, cipher)
-    assert not any(a.name == "Prompt" for a in store.actions())
-    store.close()
+def test_prompt_replaces_improve_on_both_new_and_existing_databases(tmp_path):
+    for version in (0, 1, 2):
+        path = tmp_path / f"v{version}.sqlite"
+        if version:
+            _legacy_db(path, version)
+        store = Store(path, None)
+        front = [a for a in store.actions() if a.face == 0]
+        back = [a for a in store.actions() if a.face == 1]
+        assert [a.name for a in front] == ["Summarize", "Rephrase", "Refine", "Prompt", "Professional", "Concise"]
+        assert [a.name for a in back] == ["Fix Grammar", "Bulletize", "Friendly", "Expand", "Executive", "Code / Tech"]
+        assert "## Output format" in front[3].prompt
+        assert not store.profiles()[0].keep_alive
+        if version:
+            assert store.profiles()[0].model == "local-model"
+        store.delete_action(front[3].id)
+        store.close()
+        store = Store(path, None)
+        assert not any(a.name == "Prompt" for a in store.actions())
+        store.close()
 
 
 def test_migration_does_not_duplicate_or_overwrite_the_users_own_prompt_action(tmp_path):
-    cipher = Fernet(Fernet.generate_key())
     path = tmp_path / "mine.sqlite"
-    _old_v1_db(path, cipher)
-    store = Store(path, cipher)
-    store.delete_action("built-in-prompt")
-    store.save_action(Action("mine", "prompt", "My own wording", 1, 0))
-    with store.conn:
-        store.conn.execute("PRAGMA user_version=1")
-    store.close()
-    store = Store(path, cipher)
+    _legacy_db(path, 1, custom_prompt=True)
+    store = Store(path, None)
     found = [a for a in store.actions() if a.name.casefold() == "prompt"]
     assert [(a.id, a.prompt, a.face) for a in found] == [("mine", "My own wording", 1)]
+    store.close()
+
+
+def test_upgrade_preserves_edited_wheel_presets(tmp_path):
+    path = tmp_path / "edited.sqlite"
+    _legacy_db(path, 2)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE actions SET prompt='My own Improve action' WHERE id='built-in-3'")
+    store = Store(path, None)
+    assert [(a.name, a.position) for a in store.actions() if a.name in {"Prompt", "Improve"}] == [
+        ("Improve", 3), ("Prompt", 6),
+    ]
     store.close()

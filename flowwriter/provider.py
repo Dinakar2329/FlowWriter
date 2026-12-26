@@ -7,13 +7,14 @@ Limits protect the app from a slow, broken or hostile endpoint: a total time
 limit, a cap on how much text a reply may contain, and a cap on input size.
 """
 from __future__ import annotations
+from contextlib import contextmanager
 from functools import lru_cache
 import json
 import socket
 import secrets
 import threading
 import time
-from typing import Callable
+from typing import Callable, Iterator
 import httpx
 from .domain import Provider, SYSTEM_RULE, normalized_base_url, permits_key_transport
 
@@ -23,6 +24,7 @@ MAX_BODY_BYTES = 8_000_000      # raw bytes read from one reply (stream or not)
 MAX_LINE_BYTES = 1_000_000      # one server-sent-event line
 TOTAL_SECONDS = 300             # whole request, however slowly it trickles in
 IDLE_SECONDS = 120              # silence between two pieces of the reply
+KEEP_ALIVE_TIMEOUT_SECONDS = 60
 
 
 @lru_cache(maxsize=1)
@@ -258,16 +260,53 @@ class ChatClient:
         cancel: threading.Event | None = None,
         on_thinking: Callable[[], None] | None = None,
     ) -> str:
-        base, headers = self._config(profile, key)
         payload = self._body(instruction, selected_text, profile.model, profile.stream)
-        headers["Accept"] = "text/event-stream, application/json" if profile.stream else "application/json"
+        with self._request(profile, key, payload, cancel, TOTAL_SECONDS, IDLE_SECONDS) as response:
+            content_type = response.headers.get("content-type", "")
+            if profile.stream and "text/event-stream" in content_type:
+                return self._read_stream(response, on_delta, on_thinking)
+            gate = _ThinkFilter()
+            data = json.loads(self._body_bytes(response))
+            result = (gate.feed(self._content(data)) + gate.flush()).strip()
+            if not result:
+                raise ProviderError("The model returned an empty or unsupported response.", "empty_response")
+            if len(result) > MAX_OUTPUT_CHARS:
+                raise self._too_long()
+            if on_delta:
+                on_delta(result)
+            return result
+
+    def keep_alive(self, profile: Provider, key: str, cancel: threading.Event | None = None) -> None:
+        """Run a small, content-free completion to exercise the configured model."""
+        payload = {
+            "model": profile.model,
+            "messages": [{"role": "user", "content": "Reply OK."}],
+            "stream": False,
+            "max_tokens": 1,
+        }
+        with self._request(profile, key, payload, cancel, KEEP_ALIVE_TIMEOUT_SECONDS,
+                           KEEP_ALIVE_TIMEOUT_SECONDS) as response:
+            data = json.loads(self._body_bytes(response))
+            # Reasoning models can use the entire token budget before producing visible text.
+            choices = data.get("choices") if isinstance(data, dict) else None
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                raise ProviderError("The model returned an unsupported response.", "empty_response")
+
+    @contextmanager
+    def _request(
+        self, profile: Provider, key: str, payload: dict, cancel: threading.Event | None,
+        total_seconds: float, idle_seconds: float,
+    ) -> Iterator[httpx.Response]:
+        base, headers = self._config(profile, key)
+        if payload["stream"]:
+            headers["Accept"] = "text/event-stream, application/json"
         # Ask for the reply as it is, so a proxy cannot hold a compressed stream back.
         headers["Accept-Encoding"] = "identity"
-        timeout = httpx.Timeout(connect=8, read=IDLE_SECONDS, write=15, pool=10)
+        timeout = httpx.Timeout(connect=8, read=idle_seconds, write=15, pool=10)
         cancel = cancel or threading.Event()
         if cancel.is_set():
             raise RequestCancelled()
-        deadline = time.monotonic() + TOTAL_SECONDS
+        deadline = time.monotonic() + total_seconds
         flags = {"cancelled": False, "timeout": False}
         done = threading.Event()
         # Building a TLS context costs about 0.4 s. Plain http (local Ollama) needs none,
@@ -298,19 +337,11 @@ class ChatClient:
             with client.stream("POST", f"{base}/chat/completions", json=payload, headers=headers) as response:
                 if response.status_code >= 400:
                     raise self._http_error(response)
-                content_type = response.headers.get("content-type", "")
-                if not profile.stream or "text/event-stream" not in content_type:
-                    gate = _ThinkFilter()
-                    data = json.loads(self._body_bytes(response))
-                    result = (gate.feed(self._content(data)) + gate.flush()).strip()
-                    if not result:
-                        raise ProviderError("The model returned an empty or unsupported response.", "empty_response")
-                    if len(result) > MAX_OUTPUT_CHARS:
-                        raise self._too_long()
-                    if on_delta:
-                        on_delta(result)
-                    return result
-                return self._read_stream(response, on_delta, on_thinking)
+                yield response
+                if cancel.is_set():
+                    raise RequestCancelled()
+                if flags["timeout"]:
+                    raise ProviderError("Model request timed out. The server may still be loading.", "timeout")
         except ProviderError:
             if flags["cancelled"] or cancel.is_set():
                 raise RequestCancelled() from None

@@ -18,6 +18,7 @@ Covered:
 - Offscreen dashboard navigation, transformation submission, clipboard actions, history search/filter/favorite/reuse, privacy summaries and empty states (only if PySide6 installed).
 - Layout bounds for all eight screens at 920×620, 1360×880 and 1920×1080; scalable vector icon rendering at 1×/2×; preview footer bounds, edited-output copying and replacement-failure controls.
 - Insights analytics tests cover all-history batching beyond 800 entries, refresh snapshot boundaries, failed/cancelled/unused result denominators, locked content, local dates and streaks. UI tests cover both Insights tabs, calendar colors and keyboard navigation, privacy/deletion refresh and error recovery.
+- A second process relaunches the hidden dashboard with its current page and Scratchpad draft. Tests cover the six-slice wheel on new and upgraded databases, keep-alive opt-in in Providers, repeated checks from the tray, endpoint errors and cancellation on profile changes or quit.
 
 ## Repeatable UI previews
 
@@ -52,7 +53,7 @@ Clipboard tests use an in-memory clipboard and fake native targets. They do not 
 
 ## Manual smoke (required before external deployment)
 
-1. Launch on Windows/macOS/Linux. Main dashboard opens without a traceback; close window -> tray persists; Quit exits. Check second app process is blocked.
+1. Launch on Windows/macOS/Linux. Type a draft in Scratchpad and close the dashboard. Relaunch from the usual shortcut and confirm the same page and draft reappear. Confirm Quit exits the tray process.
 2. Configure no-key `mock-text-model` at `http://127.0.0.1:8765/v1` and run an action in Scratchpad; test both streaming enabled and disabled. Confirm non-empty transformed output.
 3. Run `python scripts/mock_provider.py`; configure its connection. Restart app, ensure model profile persists.
 4. Check history entry is persisted and can be searched, viewed, favorited, reused, copied and deleted. Confirm raw SQLite file does not include literal text.

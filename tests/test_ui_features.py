@@ -178,6 +178,36 @@ def test_saved_api_key_is_not_loaded_into_the_form_until_asked(dashboard, qt_app
     assert dashboard.vault.get("provider-" + profile.id) == ""
 
 
+def test_provider_keep_alive_can_be_enabled_and_disabled_in_the_form(dashboard):
+    dashboard.navigate(4)
+    assert not dashboard.provider_keep_alive.isChecked()
+    dashboard.new_profile()
+    assert not dashboard.provider_keep_alive.isChecked()
+    dashboard.provider_name.setText("Local test server")
+    dashboard.provider_url.setText("http://localhost:11434/v1")
+    dashboard.provider_model.setText("test-model")
+    dashboard.provider_keep_alive.click()
+    assert dashboard._provider_dirty
+    dashboard.save_profile()
+    assert dashboard.store.active_profile().keep_alive
+    dashboard.navigate(0)
+    dashboard.navigate(4)
+    assert dashboard.provider_keep_alive.isChecked()
+    dashboard.provider_keep_alive.click()
+    dashboard.save_profile()
+    assert not dashboard.store.active_profile().keep_alive
+
+
+def test_default_wheel_displays_six_slices_on_each_face(dashboard):
+    from flowwriter.radial import RadialMenuWindow
+
+    wheel = RadialMenuWindow()
+    wheel.set_actions(dashboard.store.actions())
+    assert [s.label for s in wheel.active_slices] == ["Summarize", "Rephrase", "Refine", "Prompt", "Professional", "Concise"]
+    wheel.is_back_face = True
+    assert len(wheel.active_slices) == 6
+
+
 def test_closing_the_window_hides_it_but_never_blocks_a_system_shutdown(dashboard, qt_app, monkeypatch):
     from PySide6.QtGui import QCloseEvent, QGuiApplication
     dashboard.close()

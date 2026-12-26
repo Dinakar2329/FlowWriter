@@ -143,7 +143,7 @@ class MainWindow(QMainWindow):
     scratch_copied = Signal(str)
     provider_test_requested = Signal(object, str)
     action_changed = Signal()
-    provider_changed = Signal()
+    provider_changed = Signal(str)
     privacy_changed = Signal()
     shortcuts_changed = Signal()
     HISTORY_PAGE_SIZE = 10
@@ -152,6 +152,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.store, self.vault = store, vault
         self._provider_dirty = False
+        self._keep_alive_status: dict[str, str] = {}
         self._history_page = 0
         self._history_ids = None          # ids of a text search, or None when browsing
         self._history_token = 0
@@ -586,10 +587,21 @@ class MainWindow(QMainWindow):
         self.provider_stream = QCheckBox("Show the reply as it is written (streaming)")
         self.provider_stream.setChecked(True)
         v.addWidget(self.provider_stream)
+        self.provider_keep_alive = QCheckBox("Keep model warm in the background")
+        self.provider_keep_alive.setToolTip(
+            "Sends a small test request about every two minutes while FlowWriter runs. "
+            "Hosted providers may charge for these requests."
+        )
+        v.addWidget(self.provider_keep_alive)
+        self.keep_alive_status = label("", "muted", True)
+        self.keep_alive_status.hide()
+        v.addWidget(self.keep_alive_status)
         v.addWidget(label("Keys are never stored in SQLite. HTTP endpoints on the LAN support keyless local models; API keys require HTTPS or localhost.", "muted", True))
         for edit in (self.provider_name, self.provider_url, self.provider_model, self.provider_key):
             edit.textEdited.connect(self._mark_provider_dirty)
         self.provider_stream.clicked.connect(self._mark_provider_dirty)
+        self.provider_keep_alive.clicked.connect(self._mark_provider_dirty)
+        self.provider_keep_alive.toggled.connect(self._show_keep_alive_status)
         foot = QHBoxLayout()
         self.test_button = button("Test connection", icon_name="providers")
         self.test_button.clicked.connect(self.test_profile)
@@ -979,6 +991,7 @@ class MainWindow(QMainWindow):
         self.provider_key.clear()
         self._key_shown_from_vault = False
         self._refresh_key_controls()
+        self.provider_changed.emit(self._profile_id)
         self.provider_status.setText("Saved key removed.")
 
     def profile_selected(self, index):
@@ -996,6 +1009,8 @@ class MainWindow(QMainWindow):
         self.provider_show_key.blockSignals(False)
         self.provider_key.setEchoMode(QLineEdit.Password)
         self.provider_stream.setChecked(p.stream)
+        self.provider_keep_alive.setChecked(p.keep_alive)
+        self._show_keep_alive_status()
         self._refresh_key_controls()
         self._provider_dirty = False
         self.provider_status.setText("Active" if p.id == self.store.get_pref("active_profile") else "Saved provider")
@@ -1013,6 +1028,8 @@ class MainWindow(QMainWindow):
         self.provider_key.clear()
         self._key_shown_from_vault = False
         self.provider_stream.setChecked(True)
+        self.provider_keep_alive.setChecked(False)
+        self._show_keep_alive_status()
         self._refresh_key_controls()
         self._provider_dirty = False
         self.provider_status.setText("New provider")
@@ -1022,7 +1039,23 @@ class MainWindow(QMainWindow):
         model = self.provider_model.text().strip()
         if not name or not model:
             raise ValueError("Enter a provider name and a model identifier.")
-        return Provider(self._profile_id or make_id(), name, normalized_base_url(self.provider_url.text()), model, self.provider_stream.isChecked())
+        return Provider(
+            self._profile_id or make_id(), name, normalized_base_url(self.provider_url.text()), model,
+            self.provider_stream.isChecked(), self.provider_keep_alive.isChecked(),
+        )
+
+    def set_keep_alive_status(self, profile_id: str, message: str) -> None:
+        if message:
+            self._keep_alive_status[profile_id] = message
+        else:
+            self._keep_alive_status.pop(profile_id, None)
+        if self._profile_id == profile_id:
+            self._show_keep_alive_status()
+
+    def _show_keep_alive_status(self) -> None:
+        message = self._keep_alive_status.get(self._profile_id, "") if self.provider_keep_alive.isChecked() else ""
+        self.keep_alive_status.setText(message)
+        self.keep_alive_status.setVisible(bool(message))
 
     def save_profile(self):
         try:
@@ -1040,7 +1073,7 @@ class MainWindow(QMainWindow):
             self._profile_id = p.id
             self._provider_dirty = False
             self.load_profiles()
-            self.provider_changed.emit()
+            self.provider_changed.emit(p.id)
             self.provider_status.setText("Saved & active." + (" API key is session-only (keychain unavailable)." if typed and not persisted else ""))
         except ValueError as exc:
             MessageBox.warning(self, "Invalid configuration", str(exc))
@@ -1055,11 +1088,12 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             MessageBox.warning(self, "Cannot delete", str(exc))
             return
-        self.vault.remove("provider-" + self._profile_id)
+        removed_id = self._profile_id
+        self.vault.remove("provider-" + removed_id)
         self._profile_id = ""
         self._provider_dirty = False
         self.load_profiles()
-        self.provider_changed.emit()
+        self.provider_changed.emit(removed_id)
 
     def test_profile(self):
         try:

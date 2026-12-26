@@ -17,7 +17,7 @@ An open-source, local-first desktop writing assistant. Hold a key and drag-selec
 ## Features
 
 - **Radial action wheel** on any selected text. Two faces of up to 8 actions each, with a custom prompt in the centre.
-- **Prompt action** that turns a rough idea into a structured prompt (Role, Task, Context, Requirements, Output format) without answering it.
+- **Prompt action** on the front face that turns a rough idea into a structured prompt (Role, Task, Context, Requirements, Output format). The default wheel has six slices per face.
 - **Any model.** Works with any OpenAI-compatible `/chat/completions` endpoint: Ollama, LM Studio, vLLM or a hosted API. The model name is never hard-coded. Streaming and reasoning models are supported.
 - **Review before you apply.** Edit the result, then replace, copy or discard. Nothing changes until you approve.
 - **Private by default.** History is encrypted on your device, API keys live in the OS keychain, and there is no telemetry. A private mode stops new history from being saved.
@@ -69,6 +69,10 @@ On macOS, allow Accessibility access for the app or terminal you launch it from.
 | Hosted API | `https://provider.example.com/v1` | your chosen model |
 
 API keys are only sent over HTTPS or to localhost. No account or API key is needed to try the app: run `python scripts/mock_provider.py` for a free test server ([details](docs/ADVANCED.md#test-with-zero-api-cost)).
+
+If your local server unloads idle models, enable **Keep model warm in the background** on its provider and save it. FlowWriter sends a small test completion when enabled and about every two minutes while it runs, including when the dashboard is closed. The setting is off by default. Hosted endpoints may charge for these requests, and model residency still depends on the server’s settings.
+
+Closing the dashboard leaves FlowWriter in the system tray. Launch it again or choose **Open FlowWriter Studio** from the tray to return to the same dashboard and any unsaved Scratchpad text. Choose **Quit FlowWriter Studio** from the tray to exit.
 
 ## How to use it
 

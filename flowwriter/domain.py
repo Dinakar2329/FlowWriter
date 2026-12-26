@@ -35,7 +35,7 @@ PRESETS = [
     ("Code / Tech", "Refine this technical explanation for accuracy and readability."),
 ]
 
-# Added to existing databases by a one-time migration (see Store._migrate), on the front face.
+# Uses the stock Improve slot on the front face (see Store._migrate).
 PROMPT_ACTION = (
     "Prompt",
     "Turn the text into a clear, well-structured prompt that another AI model can follow exactly. "
@@ -104,6 +104,7 @@ class Provider:
     base_url: str
     model: str
     stream: bool = True
+    keep_alive: bool = False
 
 
 @dataclass(frozen=True)

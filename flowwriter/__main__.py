@@ -38,14 +38,11 @@ def smoke_test(app):
 def main():
     if "--smoke-test" in sys.argv:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    from PySide6.QtCore import QLockFile, Qt
     from PySide6.QtWidgets import QApplication
     from .dialogs import MessageBox
     from .styles import configure_theme
     from .domain import data_directory
-    from .storage import Store
-    from .vault import SecretVault
-    from .controller import Controller
+    from .instance import AppInstance
     from .windows import configure_process
     from .icons import app_icon
 
@@ -59,21 +56,34 @@ def main():
     if "--smoke-test" in sys.argv:
         return smoke_test(app)
     base = data_directory()
-    base.mkdir(parents=True, exist_ok=True)
-    lock = QLockFile(str(base / "flowwriter.lock"))
-    lock.setStaleLockTime(0)
-    if not lock.tryLock(100):
-        MessageBox.information(None, "FlowWriter Studio", "FlowWriter Studio is already running. Check the system tray.")
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    instance = AppInstance(base)
+    try:
+        if not instance.acquire():
+            return 0
+    except RuntimeError as exc:
+        MessageBox.information(None, "FlowWriter Studio", str(exc))
         return 0
-    vault = SecretVault()
-    cipher = vault.history_cipher(base / "flowwriter.db")
-    store = Store(base / "flowwriter.db", cipher)
-    controller = Controller(app, store, vault)
-    result = app.exec()
-    if not controller._closed:
-        controller.quit()
-    lock.unlock()
-    return result
+
+    from .storage import Store
+    from .vault import SecretVault
+    from .controller import Controller
+
+    controller = None
+    try:
+        vault = SecretVault()
+        cipher = vault.history_cipher(base / "flowwriter.db")
+        store = Store(base / "flowwriter.db", cipher)
+        controller = Controller(app, store, vault)
+        try:
+            instance.listen(controller.open_dashboard)
+        except RuntimeError as exc:
+            MessageBox.warning(None, "FlowWriter Studio", str(exc))
+        return app.exec()
+    finally:
+        if controller is not None:
+            controller.shutdown()
+        instance.close()
 
 
 if __name__ == "__main__":

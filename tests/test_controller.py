@@ -354,6 +354,82 @@ def test_shutdown_is_safe_to_repeat(parts):
     assert controller._closed
 
 
+def test_keep_alive_rechecks_opted_in_provider_while_dashboard_is_hidden(parts):
+    from dataclasses import replace
+
+    controller, client, _, store = parts
+    dashboard = controller.dashboard
+    profile = store.active_profile()
+    opted_in = replace(profile, id="other", name="Another local model", model="other-model", keep_alive=True)
+    calls = []
+
+    def ping(p, key, cancel):
+        calls.append((p.id, key))
+        if len(calls) == 1:
+            raise ProviderError("Model unavailable.", "connection")
+
+    client.keep_alive = ping
+    controller.vault.put("provider-other", "local-key")
+    assert not controller._keep_alive_timer.isActive()
+    controller._keep_alive_timer.setInterval(100)
+    store.save_profile(opted_in)
+    dashboard.provider_changed.emit(opted_in.id)
+    dashboard.navigate(4)
+    dashboard.provider_picker.setCurrentIndex(dashboard.provider_picker.findData(opted_in.id))
+    wait_until(lambda: "Model unavailable" in dashboard.keep_alive_status.text())
+    dashboard.close()
+    wait_until(lambda: "Model responded" in dashboard.keep_alive_status.text())
+    assert not dashboard.isVisible() and len(calls) >= 2
+    assert set(calls) == {("other", "local-key")}
+    assert store.active_profile() == profile and store.history_count() == 0
+    store.delete_profile(opted_in.id)
+    dashboard.provider_changed.emit(opted_in.id)
+    assert not controller._keep_alive_timer.isActive()
+
+
+def test_keep_alive_cancels_old_request_on_edit_disable_and_quit(parts):
+    from dataclasses import replace
+
+    controller, client, _, store = parts
+    profile = replace(store.active_profile(), keep_alive=True)
+    requests = []
+
+    def ping(p, key, cancel):
+        requests.append((p.model, cancel))
+        if cancel.wait(3):
+            raise RequestCancelled()
+
+    client.keep_alive = ping
+
+    def save(p):
+        store.save_profile(p)
+        controller.dashboard.provider_changed.emit(p.id)
+
+    save(profile)
+    wait_until(lambda: len(requests) == 1)
+    profile = replace(profile, model="updated-model")
+    save(profile)
+    wait_until(lambda: len(requests) == 2)
+    assert requests[0][1].is_set() and requests[1][0] == "updated-model"
+    save(replace(profile, keep_alive=False))
+    wait_until(lambda: not controller._keep_alive_jobs)
+    assert requests[1][1].is_set() and len(requests) == 2
+    save(profile)
+    wait_until(lambda: len(requests) == 3)
+    controller.shutdown()
+    assert requests[2][1].is_set() and not controller._keep_alive_timer.isActive()
+
+
+def test_open_dashboard_restores_a_minimized_window_and_keeps_its_page(parts):
+    controller, *_ = parts
+    dashboard = controller.dashboard
+    dashboard.navigate(2)
+    dashboard.showMinimized()
+    controller.open_dashboard()
+    assert dashboard.isVisible() and not dashboard.isMinimized()
+    assert dashboard.pages.currentIndex() == 2
+
+
 def test_end_to_end_stream_is_visible_on_the_card_while_the_server_is_still_writing(tmp_path):
     """Real client + real HTTP + real card: the text grows on screen before the reply is finished."""
     from test_streaming import Handler, Script, event

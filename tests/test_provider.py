@@ -64,6 +64,31 @@ def test_cancellation_before_connect():
         ChatClient().generate(P, "", "Refine", "text", cancel=event)
 
 
+def test_keep_alive_uses_a_one_token_completion_without_user_text():
+    def handler(request):
+        assert request.url.path == "/v1/chat/completions"
+        assert request.headers["Authorization"] == "Bearer saved-key"
+        assert json.loads(request.content) == {
+            "model": "any-model", "stream": False, "max_tokens": 1,
+            "messages": [{"role": "user", "content": "Reply OK."}],
+        }
+        return httpx.Response(200, json={"choices": [{"message": {"reasoning_content": "OK"}}]})
+
+    profile = Provider(P.id, P.name, P.base_url, P.model, stream=True, keep_alive=True)
+    ChatClient(httpx.MockTransport(handler)).keep_alive(profile, "saved-key")
+
+
+def test_keep_alive_uses_existing_transport_and_error_checks():
+    client = ChatClient(httpx.MockTransport(lambda _: httpx.Response(401, json={"error": "private"})))
+    with pytest.raises(ProviderError) as caught:
+        client.keep_alive(P, "bad-key")
+    assert caught.value.code == "auth" and "private" not in str(caught.value)
+    insecure = Provider("lan", "LAN", "http://192.0.2.1/v1", "example-model")
+    with pytest.raises(ProviderError) as caught:
+        client.keep_alive(insecure, "saved-key")
+    assert caught.value.code == "insecure_connection"
+
+
 def test_base_url_contract():
     assert normalized_base_url("https://api.example/v1/") == "https://api.example/v1"
     for value in ("api.example/v1", "https://u:pass@api.example/v1", "https://api.example/v1/chat/completions"):

@@ -6,7 +6,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QObject, Signal, QPoint
+from PySide6.QtCore import QObject, Signal, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from PySide6.QtGui import QAction
@@ -20,6 +20,7 @@ from .dashboard import MainWindow
 from .icons import app_icon
 
 _AUTO = object()
+KEEP_ALIVE_INTERVAL_MS = 120_000
 
 
 class WorkerEvents(QObject):
@@ -28,6 +29,7 @@ class WorkerEvents(QObject):
     succeeded = Signal(int, str, int)
     failed = Signal(int, str, str)
     tested = Signal(str, bool)
+    keep_alive_finished = Signal(str, str)
 
 
 def api_key_for(profile: Provider, vault, environ=os.environ) -> str:
@@ -105,6 +107,10 @@ class Controller(QObject):
         self.cancel_event = threading.Event()
         self.threads: list[threading.Thread] = []
         self._closed = False
+        self._keep_alive_jobs: dict[str, threading.Event] = {}
+        self._keep_alive_timer = QTimer(self)
+        self._keep_alive_timer.setInterval(KEEP_ALIVE_INTERVAL_MS)
+        self._keep_alive_timer.timeout.connect(self._keep_alive_tick)
         self.selection_error = ""
         self.shortcuts = shortcuts.load(store)
         self._held: set[str] = set()
@@ -127,6 +133,7 @@ class Controller(QObject):
         self.worker_events.succeeded.connect(self._on_success)
         self.worker_events.failed.connect(self._on_failure)
         self.worker_events.tested.connect(self.dashboard.test_finished)
+        self.worker_events.keep_alive_finished.connect(self._on_keep_alive_finished)
         self.show_wheel.connect(self._on_selection_trigger)
         self.escape_pressed.connect(self.radial.hide)
         self.radial.action_selected.connect(self._run_from_selection)
@@ -140,24 +147,28 @@ class Controller(QObject):
         self.dashboard.action_changed.connect(lambda: self.radial.set_actions(self.store.actions()))
         self.dashboard.scratch_copied.connect(self._scratch_copied)
         self.dashboard.provider_test_requested.connect(self._test_provider)
+        self.dashboard.provider_changed.connect(self._sync_keep_alive)
         self.dashboard.shortcuts_changed.connect(self.apply_shortcuts)
         self.tray = self._make_tray()
         if start_hooks:
             self._start_hooks()
         # Also runs when Windows is shutting down or signing out.
         app.aboutToQuit.connect(self.shutdown)
+        if sys.platform == "darwin":
+            app.applicationStateChanged.connect(self._on_macos_activate)
         self.dashboard.show()
         if self.selection_error:
             self.dashboard.statusBar().showMessage(self.selection_error)
         if self.hotkey_error:   # e.g. another app already uses the saved shortcut
             self.dashboard.show_shortcut_status(self.hotkey_error, False)
             self.dashboard.navigate(7)
+        self._sync_keep_alive()
 
     def _make_tray(self):
         tray = QSystemTrayIcon(app_icon(), self.app)
         menu = QMenu()
         show = QAction("Open FlowWriter Studio", menu)
-        show.triggered.connect(self.open_dashboard)
+        show.triggered.connect(lambda: self.open_dashboard())
         menu.addAction(show)
         new = QAction("Open Scratchpad", menu)
         new.triggered.connect(lambda: self.open_dashboard(2))
@@ -176,11 +187,21 @@ class Controller(QObject):
         self._tray_menu = menu
         return tray
 
-    def open_dashboard(self, page: int = 0):
-        self.dashboard.navigate(page)
+    def open_dashboard(self, page: int | None = None):
+        if self._closed:
+            return
+        if page is not None:
+            self.dashboard.navigate(page)
+        self.dashboard.setWindowState(self.dashboard.windowState() & ~Qt.WindowState.WindowMinimized)
         self.dashboard.show()
         self.dashboard.raise_()
         self.dashboard.activateWindow()
+
+    def _on_macos_activate(self, state):
+        if state == Qt.ApplicationState.ApplicationActive and (
+            not self.dashboard.isVisible() or self.dashboard.isMinimized()
+        ):
+            self.open_dashboard()
 
     # -- global input ------------------------------------------------------------------
     def _start_hooks(self):
@@ -466,6 +487,61 @@ class Controller(QObject):
         self.threads.append(t)
         t.start()
 
+    def _sync_keep_alive(self, changed_id: str = "") -> None:
+        if self._closed:
+            return
+        profiles = [p for p in self.store.profiles() if p.keep_alive]
+        if profiles and not self._keep_alive_timer.isActive():
+            self._keep_alive_timer.start()
+        elif not profiles:
+            self._keep_alive_timer.stop()
+        if changed_id:
+            existing = self._keep_alive_jobs.get(changed_id)
+            if existing is not None:
+                existing.set()
+            self.dashboard.set_keep_alive_status(changed_id, "")
+        for profile in profiles:
+            if not changed_id or profile.id == changed_id:
+                self._ping_model(profile)
+
+    def _keep_alive_tick(self) -> None:
+        if self._closed:
+            return
+        for profile in self.store.profiles():
+            if profile.keep_alive:
+                self._ping_model(profile)
+
+    def _ping_model(self, profile: Provider) -> None:
+        if profile.id in self._keep_alive_jobs:
+            return
+        key = api_key_for(profile, self.vault)
+        cancel = threading.Event()
+        self._keep_alive_jobs[profile.id] = cancel
+        self.dashboard.set_keep_alive_status(profile.id, "Checking model…")
+
+        def work():
+            try:
+                self.client.keep_alive(profile, key, cancel)
+                message = "Model responded to the last background check."
+            except RequestCancelled:
+                message = ""
+            except ProviderError as exc:
+                message = f"Background check failed. {exc}"
+            except Exception:
+                message = "Background check failed. An unexpected error occurred."
+            self.worker_events.keep_alive_finished.emit(profile.id, message)
+
+        threading.Thread(target=work, name="flowwriter-keep-alive", daemon=True).start()
+
+    def _on_keep_alive_finished(self, profile_id: str, message: str) -> None:
+        cancel = self._keep_alive_jobs.pop(profile_id)
+        if self._closed:
+            return
+        if cancel.is_set():
+            self._sync_keep_alive(profile_id)
+        else:
+            self.dashboard.set_keep_alive_status(profile_id, message)
+
     def cancel_current(self):
         if self.inflight and self.pending_action and self.pending_profile:
             action, instruction = self.pending_action
@@ -487,6 +563,9 @@ class Controller(QObject):
         if self._closed:
             return
         self._closed = True
+        self._keep_alive_timer.stop()
+        for event in self._keep_alive_jobs.values():
+            event.set()
         self.cancel_current()
         for hook in (self._listen_keys, self._listen_mouse, self._hotkeys):
             if hook:

@@ -17,6 +17,7 @@ def user32():
         ("IsIconic", [ctypes.c_void_p], ctypes.c_int),
         ("ShowWindow", [ctypes.c_void_p, ctypes.c_int], ctypes.c_int),
         ("SetForegroundWindow", [ctypes.c_void_p], ctypes.c_int),
+        ("AllowSetForegroundWindow", [ctypes.c_uint32], ctypes.c_int),
         ("GetWindowTextW", [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int], ctypes.c_int),
         ("GetClassNameW", [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int], ctypes.c_int),
         ("GetAsyncKeyState", [ctypes.c_int], ctypes.c_short),
@@ -36,6 +37,11 @@ def configure_process():
     shell.SetCurrentProcessExplicitAppUserModelID.argtypes = [ctypes.c_wchar_p]
     shell.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
     shell.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+
+
+def allow_foreground_activation(pid: int) -> None:
+    if sys.platform == "win32":
+        user32().AllowSetForegroundWindow(pid)
 
 
 def apply_titlebar(window_id: int) -> bool:

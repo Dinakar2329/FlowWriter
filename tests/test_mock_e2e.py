@@ -27,6 +27,7 @@ def test_real_http_against_mock():
             profile = Provider("mock", "Mock", "http://127.0.0.1:8765/v1", "mock-text-model", stream)
             text = ChatClient().generate(profile, "", "Summarize", "Some test words")
             assert "Some test words" in text
+        ChatClient().keep_alive(profile, "")
     finally:
         proc.terminate()
         proc.wait(timeout=5)

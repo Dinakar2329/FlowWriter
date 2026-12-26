@@ -10,7 +10,8 @@ from cryptography.fernet import Fernet, InvalidToken
 from .domain import Action, Provider, PRESETS, PROMPT_ACTION, make_id
 from .insights import InsightRecord
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+PROMPT_SLOT = 3  # legacy built-in-3 (Improve)
 
 class Store:
     def __init__(self, path: Path, cipher: Fernet | None) -> None:
@@ -74,7 +75,7 @@ class Store:
                         (f"built-in-{i}", name, prompt, 0 if i < 6 else 1, i % 6),
                     )
                 self.conn.execute(
-                    "INSERT INTO profiles VALUES (?,?,?,?,?,?)",
+                    "INSERT INTO profiles (id, name, base_url, model, stream, updated_at) VALUES (?,?,?,?,?,?)",
                     ("local-default", "Local Ollama", "http://localhost:11434/v1", "llama3.2", 1, self.now()),
                 )
                 self.conn.execute("INSERT INTO preferences VALUES ('active_profile','local-default')")
@@ -82,17 +83,33 @@ class Store:
                 self.conn.execute("INSERT INTO preferences VALUES ('private_mode','false')")
             version = 1
         if version < 2:
-            # Version 2 adds the Prompt action to the front of the wheel, once. It is skipped when an
-            # action with that name already exists, and never comes back if the user deletes it later.
             with self.conn:
                 names = [r[0].casefold() for r in self.conn.execute("SELECT name FROM actions")]
                 if PROMPT_ACTION[0].casefold() not in names:
-                    position = self.conn.execute("SELECT COALESCE(MAX(position)+1, 0) FROM actions WHERE face=0").fetchone()[0]
                     self.conn.execute(
-                        "INSERT INTO actions (id, name, prompt, face, position) VALUES (?,?,?,?,?)",
-                        ("built-in-prompt", *PROMPT_ACTION, 0, position),
+                        "UPDATE actions SET id='built-in-prompt', name=?, prompt=? "
+                        "WHERE id='built-in-3' AND name=? AND prompt=? AND face=0 AND position=?",
+                        (*PROMPT_ACTION, *PRESETS[PROMPT_SLOT], PROMPT_SLOT),
                     )
                 self.conn.execute("PRAGMA user_version=2")
+        if version < 3:
+            with self.conn:
+                self.conn.execute("BEGIN")
+                self.conn.execute("ALTER TABLE profiles ADD COLUMN keep_alive INTEGER NOT NULL DEFAULT 0 "
+                                  "CHECK (keep_alive IN (0, 1))")
+                # Only replace the old defaults. Edited, moved and deleted actions stay as saved.
+                prompt = self.conn.execute(
+                    "SELECT 1 FROM actions WHERE id='built-in-prompt' AND name=? AND prompt=? AND face=0 AND position=6",
+                    PROMPT_ACTION,
+                ).fetchone()
+                if prompt:
+                    removed = self.conn.execute(
+                        "DELETE FROM actions WHERE id='built-in-3' AND name=? AND prompt=? AND face=0 AND position=?",
+                        (*PRESETS[PROMPT_SLOT], PROMPT_SLOT),
+                    ).rowcount
+                    if removed:
+                        self.conn.execute("UPDATE actions SET position=? WHERE id='built-in-prompt'", (PROMPT_SLOT,))
+                self.conn.execute("PRAGMA user_version=3")
 
     @staticmethod
     def now() -> str:
@@ -128,7 +145,8 @@ class Store:
     def profiles(self) -> list[Provider]:
         with self._lock:
             rows = self.conn.execute("SELECT * FROM profiles ORDER BY updated_at DESC").fetchall()
-        return [Provider(r["id"], r["name"], r["base_url"], r["model"], bool(r["stream"])) for r in rows]
+        return [Provider(r["id"], r["name"], r["base_url"], r["model"], bool(r["stream"]), bool(r["keep_alive"]))
+                for r in rows]
 
     def active_profile(self) -> Provider:
         profiles = self.profiles()
@@ -138,10 +156,12 @@ class Store:
     def save_profile(self, profile: Provider) -> None:
         with self._lock, self.conn:
             self.conn.execute(
-                "INSERT INTO profiles VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                "INSERT INTO profiles (id, name, base_url, model, stream, keep_alive, updated_at) "
+                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
                 "name=excluded.name,base_url=excluded.base_url,model=excluded.model,"
-                "stream=excluded.stream,updated_at=excluded.updated_at",
-                (profile.id, profile.name, profile.base_url, profile.model, int(profile.stream), self.now()),
+                "stream=excluded.stream,keep_alive=excluded.keep_alive,updated_at=excluded.updated_at",
+                (profile.id, profile.name, profile.base_url, profile.model,
+                 int(profile.stream), int(profile.keep_alive), self.now()),
             )
 
     def delete_profile(self, profile_id: str) -> None:
