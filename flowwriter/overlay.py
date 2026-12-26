@@ -6,12 +6,13 @@ import math
 import re
 
 from PySide6.QtCore import QPoint, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut, QTextCursor
+from PySide6.QtGui import QKeySequence, QPainter, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from .dashboard_widgets import ElideLabel, IconView
+from .glass import paint_shadow
 from .icons import action_tile, icon
 from .radial import clamp_into, screen_bounds
 from .theme import theme
@@ -35,11 +36,35 @@ def changed_words(before: str, after: str) -> tuple[list[tuple[int, int]], int] 
     return [(new[code[3]].start(), new[code[4] - 1].end()) for code in changes if code[4] > code[3]], len(changes)
 
 
+def mark_changes(edit: QTextEdit, places) -> None:
+    """Colour the changed words. This is only drawn on top: the text itself stays plain."""
+    marks = []
+    for start, end in places:
+        mark = QTextEdit.ExtraSelection()
+        mark.cursor = QTextCursor(edit.document())
+        mark.cursor.setPosition(start)
+        mark.cursor.setPosition(end, QTextCursor.KeepAnchor)
+        mark.format.setBackground(theme.color("mark"))
+        marks.append(mark)
+    edit.setExtraSelections(marks)
+
+
+def result_status(name: str, source: str, text: str, latency_ms: int | None) -> tuple[str, list]:
+    """The line under a finished result, and the changed places to mark when the tool only corrects."""
+    status = "Ready" if latency_ms is None else f"Ready in {latency_ms / 1000:.1f} s"
+    found = changed_words(source, text) if source and name.strip().casefold() in CORRECTIONS else None
+    if not found:
+        return status, []
+    places, count = found
+    return status + (f", {count} change{'' if count == 1 else 's'}" if count else ", no changes needed"), places
+
+
 class PreviewPopupCard(QWidget):
     approved = Signal(str)
     copied = Signal(str)
     custom_submitted = Signal(str)
     retry_requested = Signal()
+    full_view_requested = Signal()
     cancelled = Signal()  # user dismissed the card (x / Cancel / Esc)
 
     CARD_WIDTH = 480
@@ -147,6 +172,8 @@ class PreviewPopupCard(QWidget):
         footer = QHBoxLayout()
         footer.setSpacing(8)
         self.again_btn = self._icon_button("refresh", "Try again", self.retry_requested.emit)
+        self.full_btn = self._icon_button("expand", "Full view", self.full_view_requested.emit)
+        footer.addWidget(self.full_btn)
         footer.addWidget(self.again_btn)
         footer.addStretch()
         self.cancel_btn = self._button("Cancel", self._on_cancel)
@@ -157,14 +184,9 @@ class PreviewPopupCard(QWidget):
         body.addLayout(footer)
 
     def paintEvent(self, _event) -> None:
-        """A soft shadow, painted by hand: Qt's shadow effect redraws the card as a picture and blurs its text."""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 6 if theme.dark else 3))
-        box = QRectF(self.card.geometry())
-        for spread in range(1, 19):
-            painter.drawRoundedRect(box.adjusted(-spread, -spread + 5, spread, spread + 5), 13 + spread, 13 + spread)
+        paint_shadow(painter, QRectF(self.card.geometry()), 14)
 
     # -- states ------------------------------------------------------------------
     def _set_visible_parts(
@@ -181,7 +203,7 @@ class PreviewPopupCard(QWidget):
         for part, shown in (
             (self.progress, progress), (self.prompt_input, prompt), (self.preview_box, preview),
             (self.error_label, error), (self.cancel_btn, cancel), (self.copy_btn, copy),
-            (self.again_btn, copy), (self.primary_btn, primary),
+            (self.again_btn, copy), (self.full_btn, copy), (self.primary_btn, primary),
         ):
             part.setVisible(shown)
 
@@ -243,12 +265,8 @@ class PreviewPopupCard(QWidget):
         self._state = "result"
         self.preview_box.setReadOnly(False)
         self._set_text(text)
-        status = "Ready" if latency_ms is None else f"Ready in {latency_ms / 1000:.1f} s"
-        if source and self.title_label.text().strip().casefold() in CORRECTIONS:
-            found = changed_words(source, text)
-            if found:
-                self._mark(found[0])
-                status += f", {found[1]} change{'' if found[1] == 1 else 's'}" if found[1] else ", no changes needed"
+        status, places = result_status(self.title_label.text(), source, text, latency_ms)
+        mark_changes(self.preview_box, places)
         self.status_label.setText(status)
         self._fit_preview_height()
         self._set_primary("Replace", "Replace the selected text (Ctrl+Enter)")
@@ -276,17 +294,8 @@ class PreviewPopupCard(QWidget):
         self.preview_box.setExtraSelections([])
         self.preview_box.setPlainText(text)
 
-    def _mark(self, places) -> None:
-        """Colour the changed words. This is only drawn on top: the text itself stays plain."""
-        marks = []
-        for start, end in places:
-            mark = QTextEdit.ExtraSelection()
-            mark.cursor = QTextCursor(self.preview_box.document())
-            mark.cursor.setPosition(start)
-            mark.cursor.setPosition(end, QTextCursor.KeepAnchor)
-            mark.format.setBackground(theme.color("mark"))
-            marks.append(mark)
-        self.preview_box.setExtraSelections(marks)
+    def result_text(self) -> str:
+        return self.preview_box.toPlainText()
 
     def _fit_preview_height(self, grow_only: bool = False) -> None:
         self.preview_box.ensurePolished()       # the reading font comes from the stylesheet
@@ -317,6 +326,9 @@ class PreviewPopupCard(QWidget):
             self._fade.setStartValue(0.0)
             self._fade.setEndValue(1.0)
             self._fade.start()
+            # Take the keyboard. Left in the original app, Ctrl+Enter would send the message there.
+            self.raise_()
+            self.activateWindow()
             QTimer.singleShot(0, self._refit)  # re-measure once real fonts/metrics exist
 
         if focus_input:

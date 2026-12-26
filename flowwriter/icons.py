@@ -120,6 +120,12 @@ def action_tile(action_name: str, style: str = "") -> QIcon:
     return QIcon(_TileIcon(*_action(action_name), style))
 
 
+@lru_cache(maxsize=32)
+def tile(name: str, colour: str) -> QIcon:
+    """A tile for something that is not an action, such as a page."""
+    return QIcon(_TileIcon(name, colour))
+
+
 @lru_cache(maxsize=1)
 def app_icon() -> QIcon:
     """A self-contained blue badge stays legible on light and dark taskbars."""

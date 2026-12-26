@@ -99,7 +99,13 @@ QLabel#insightValue { font-size: 18pt; font-weight: 600; letter-spacing: -0.4px;
 QTabBar::tab { color: $mut; background: transparent; border: none; border-bottom: 2px solid transparent; padding: 9px 6px; margin-right: 18px; }
 QTabBar::tab:selected { color: $ink; border-bottom: 2px solid $acc; }
 QTabBar::tab:focus { background: $hover; }
-QFrame#popup { background: $pop; border: 1px solid $edge; border-radius: 14px; }
+QFrame#popup { background: $win; border: 1px solid $edge; border-radius: 14px; }
+QLineEdit#ask, QLineEdit#ask:focus { background: transparent; border: none; padding: 0; font-size: 15pt; }
+QListWidget#commands { background: transparent; border: none; outline: none; }
+QFrame#picked { background: transparent; border: 1px solid $line; border-radius: 10px; }
+QLabel#lead { font-size: 15pt; font-weight: 500; }
+QLabel#point { font-size: 11.25pt; }
+QTextEdit#original { background: transparent; border: none; padding: 0; font-size: 11.25pt; color: $mut; }
 QLabel#error { color: $bad; font-size: 9.75pt; }
 QTextEdit#reading, QTextEdit#reading:focus { background: transparent; border: none; padding: 0; font-size: 11.25pt; }
 QProgressBar#waiting { background: $key; border: none; border-radius: 1px; }

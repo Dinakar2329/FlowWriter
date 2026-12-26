@@ -53,7 +53,7 @@ class FakeSelection:
         self.last_failure = "Original editor could not be focused."
         self.can_retry = True
 
-    def capture(self):
+    def capture(self, wait=0.8):
         return None
 
     def replace(self, ctx, text):
@@ -323,7 +323,7 @@ def test_the_env_key_only_goes_to_local_or_pinned_providers():
 def test_special_windows_and_excluded_titles_skip_capture(parts):
     controller, _client, selection, store = parts
     captured = []
-    selection.capture = lambda: captured.append(1)
+    selection.capture = lambda wait=0: captured.append(1)
     controller.dashboard.hide()
     selection.native.special = True
     controller._on_selection_trigger()
@@ -341,6 +341,105 @@ def test_special_windows_and_excluded_titles_skip_capture(parts):
     controller.apply_shortcuts()
     controller._on_selection_trigger()
     assert captured                                               # the user can allow terminals
+
+
+def picked(text="original words", app="Mail - Outlook"):
+    from flowwriter.domain import SelectionContext
+    return SelectionContext(text=text, target_id=1, app_name=app, captured_at=time.monotonic())
+
+
+def test_the_global_key_opens_the_command_window_with_or_without_text(parts):
+    controller, client, selection, store = parts
+    window = controller.command
+    controller.dashboard.hide()
+    controller._on_command_trigger()                              # nothing selected
+    assert window.isVisible() and controller.context is None and "No text selected" in window.picked_text.text()
+    window.dismiss()
+    selection.capture = lambda wait=0: picked()
+    controller._on_command_trigger()
+    assert window.isVisible() and window.picked_text.text() == "original words" and not client.calls
+    window.search.setText("rephr")
+    window._run_current()
+    wait_until(lambda: window._state == "result")
+    assert controller.view is window and not controller.card.isVisible()
+    assert client.calls[0]["text"] == "original words"
+    window._replace()
+    assert selection.replaced == [("original words", "Result text")]
+    assert statuses(store) == ["replaced"] and not window.isVisible()
+
+
+def test_the_command_window_never_reads_text_in_excluded_apps(parts):
+    controller, _client, selection, _store = parts
+    captured = []
+    selection.capture = lambda wait=0: captured.append(1)
+    controller.dashboard.hide()
+    for special, title in ((True, "Terminal"), (False, "KeePass - Vault")):
+        selection.native.special, selection.native.title = special, title
+        controller._on_command_trigger()
+        assert controller.command.isVisible() and "does not read text" in controller.command.picked_text.text()
+        controller.command.dismiss()
+    assert not captured
+
+
+def test_summaries_from_the_wheel_open_in_the_larger_window(parts):
+    controller, client, _selection, store = parts
+    client.script = lambda *_: "In short: It failed.\n\nNeeded:\n- Sam to reply."
+    controller.context = picked("a long message")
+    controller._run_from_selection("Summarize", "Go.")
+    wait_until(lambda: controller.command._state == "result")
+    assert controller.command.isVisible() and not controller.card.isVisible()
+    controller.command._copy()
+    assert statuses(store) == ["copied"] and controller.app.clipboard().text().startswith("In short: It failed.")
+
+
+def test_empty_summary_parts_are_left_out_everywhere(parts):
+    from flowwriter.domain import SUMMARIZE_PROMPT
+    controller, client, _selection, store = parts
+    clean = "In short: It failed.\n\nNeeded:\n- Sam to reply."
+    client.script = lambda *_: clean + "\n- None\n\nKey points: None"
+    controller.context = picked("a long message")
+    controller._run_from_selection("Summarize", SUMMARIZE_PROMPT)
+    wait_until(lambda: controller.command._state == "result")
+    controller.command._copy()
+    assert controller.app.clipboard().text() == clean and store.recent()[0]["output_text"] == clean
+    controller._run_from_selection("Custom", "My own instruction")     # other replies are never touched
+    wait_until(lambda: controller.card._state == "result")
+    assert controller.card.result_text().endswith("Key points: None")
+
+
+def test_full_view_takes_over_the_edited_result(parts):
+    controller, _client, selection, store = parts
+    controller.context = picked()
+    controller._run_from_selection("Rephrase", "Go.")
+    wait_until(lambda: controller.card._state == "result")
+    controller.card.preview_box.setPlainText("Edited by me")
+    controller.card.full_btn.click()
+    window = controller.command
+    assert window.isVisible() and not controller.card.isVisible() and window.result_text() == "Edited by me"
+    assert window.original_box.toPlainText() == "original words"
+    selection.ok = False
+    window._replace()                                              # a failure comes back to the same window
+    assert window.isVisible() and window.error_label.text() == selection.last_failure and window.primary_btn.isEnabled()
+    window.dismiss()
+    assert statuses(store) == ["rejected"]
+
+
+def test_closing_or_going_back_stops_a_running_request(parts):
+    controller, client, selection, store = parts
+    release = threading.Event()
+    client.script = lambda _d, _t, cancel: (release.wait(3), "late")[1]
+    selection.capture = lambda wait=0: picked()
+    controller.dashboard.hide()
+    controller._on_command_trigger()
+    controller.command._run_numbered(1)
+    assert controller.inflight
+    controller.command.back()
+    assert not controller.inflight and controller.command._state == "list" and statuses(store) == ["cancelled"]
+    release.set()
+    for thread in controller.threads:
+        thread.join(3)
+    controller.app.processEvents()
+    assert controller.command._state == "list"                     # the late reply is ignored
 
 
 def test_changing_shortcuts_applies_without_restart(parts):

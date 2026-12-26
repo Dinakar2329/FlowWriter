@@ -90,7 +90,7 @@ class ClipboardBridge:
         with self.keyboard.pressed(modifier):
             self.keyboard.tap(key)
 
-    def capture(self, guard=None) -> str:
+    def capture(self, guard=None, wait: float = .8) -> str:
         if self._busy:
             raise ClipboardError("A clipboard operation is already in progress.")
         self._busy = True
@@ -108,7 +108,7 @@ class ClipboardBridge:
                 if guard and not guard():
                     return ""
                 self._tap("c")
-                deadline = time.monotonic() + .8
+                deadline = time.monotonic() + wait
                 while time.monotonic() < deadline:
                     time.sleep(.02)
                     self._pump()
@@ -257,11 +257,12 @@ class SelectionBridge:
         self.native = NativeTarget()
         self.clipboard = ClipboardBridge(qt_app)
 
-    def capture(self) -> SelectionContext | None:
+    def capture(self, wait: float = .8) -> SelectionContext | None:
+        """The selected text, or None. `wait` is how long an app gets to answer the copy."""
         current = self.native.current_id()
         name = self.native.source_name()
         guard = (lambda: self.native.current_id() == current) if current else None
-        text = self.clipboard.capture(guard=guard)
+        text = self.clipboard.capture(guard=guard, wait=wait)
         if not text or not text.strip() or (guard and not guard()):
             return None
         return SelectionContext(text=text, target_id=current, app_name=name, captured_at=time.monotonic())

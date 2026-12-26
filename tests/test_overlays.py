@@ -200,3 +200,12 @@ def test_no_card_state_cuts_anything(card, look, qt_app, mode, font):
             faults.append(f"{name}: scrolls although it is short")
         assert not card.close_btn.hasFocus(), name
     assert not faults, "\n".join(faults)
+
+
+def test_the_card_takes_the_keyboard_so_ctrl_enter_cannot_send_a_message_elsewhere(card):
+    from PySide6.QtCore import QPoint
+    asked = []
+    card.activateWindow = lambda: asked.append(1)
+    card.show_loading(QPoint(200, 200), "Rephrase")
+    card.show_result("I raised the ticket.", "i raised ticket", 100)
+    assert len(asked) == 1       # when it opens, not again for every update

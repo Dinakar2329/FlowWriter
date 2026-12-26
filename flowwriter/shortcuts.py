@@ -1,4 +1,4 @@
-"""User-chosen ways to open the action wheel, kept free of Qt and pynput so they are easy to test.
+"""User-chosen ways to open the action wheel and the command window, kept free of Qt and pynput so they are easy to test.
 
 Two triggers exist:
   * hold modifier keys and drag-select text (the original behaviour), and
@@ -125,12 +125,12 @@ class Shortcuts:
     def describe(self) -> str:
         parts = []
         if self.drag:
-            parts.append(f"hold {drag_label(self.drag)} and drag-select text")
+            parts.append(f"hold {drag_label(self.drag)} and drag-select text for the wheel")
         if self.hotkey:
-            parts.append(f"press {self.hotkey} with text selected")
+            parts.append(f"press {self.hotkey} for the command window")
         if not parts:
             return "No shortcut is on. Turn one on in Shortcuts."
-        sentence = " or ".join(parts)
+        sentence = ", or ".join(parts)
         return sentence[0].upper() + sentence[1:] + "."  # not str.capitalize(): it would lowercase the key names
 
 

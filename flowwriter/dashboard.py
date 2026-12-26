@@ -654,9 +654,9 @@ class MainWindow(QMainWindow):
         self.privacy_layout.addStretch()
 
     def _make_shortcuts(self):
-        self.shortcuts_layout.addLayout(section_heading("Shortcuts", "Choose how you open the action wheel on selected text."))
+        self.shortcuts_layout.addLayout(section_heading("Shortcuts", "Choose how you open the action wheel and the command window."))
         card, v = surface(23)
-        v.addWidget(label("Open the action wheel", "h2"))
+        v.addWidget(label("Action wheel", "h2"))
         v.addWidget(label("Hold keys and drag-select text", "fieldLabel"))
         self.drag_choice = SelectField()
         self.drag_choice.setAccessibleName("Hold keys and drag-select text")
@@ -665,8 +665,9 @@ class MainWindow(QMainWindow):
         self.drag_choice.setMaximumWidth(260)
         v.addWidget(self.drag_choice)
         v.addWidget(label("Pick keys other apps do not use with the mouse. Alt + drag selects columns in many editors.", "muted", True))
-        v.addSpacing(6)
-        v.addWidget(label("Global shortcut (select text first, then press it)", "fieldLabel"))
+        v.addSpacing(10)
+        v.addWidget(label("Command window", "h2"))
+        v.addWidget(label("Global shortcut, with or without selected text", "fieldLabel"))
         row = QHBoxLayout()
         self.hotkey_edit = QKeySequenceEdit()
         self.hotkey_edit.setMaximumSequenceLength(1)
@@ -680,7 +681,7 @@ class MainWindow(QMainWindow):
         v.addLayout(row)
         v.addWidget(label("Click the box, then press the keys you want. Use two modifier keys (for example Ctrl + Alt) with a letter, number or Space, or one modifier with an F key.", "muted", True))
         v.addSpacing(6)
-        self.skip_special = QCheckBox("Do not open in terminals, file managers or on the desktop")
+        self.skip_special = QCheckBox("Do not read text in terminals, file managers or on the desktop")
         v.addWidget(self.skip_special)
         self._shortcut_error = ""
         # Every change is saved as soon as it is made, so nothing is lost by forgetting "Save shortcuts".
@@ -700,7 +701,7 @@ class MainWindow(QMainWindow):
         v.addLayout(foot)
         self.shortcut_status = label("", "muted", True)
         v.addWidget(self.shortcut_status)
-        v.addWidget(label("Changes apply straight away. Esc closes the wheel. On a Mac, allow Accessibility access for mouse and key shortcuts.", "muted", True))
+        v.addWidget(label("Changes apply straight away. Esc closes both. On a Mac, allow Accessibility access for mouse and key shortcuts.", "muted", True))
         self.shortcuts_layout.addWidget(card)
         self.shortcuts_layout.addStretch()
 

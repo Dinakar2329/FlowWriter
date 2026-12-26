@@ -3,7 +3,7 @@ from contextlib import closing
 import sqlite3
 
 from cryptography.fernet import Fernet
-from flowwriter.storage import LEGACY_PRESETS, Store
+from flowwriter.storage import LEGACY_PRESETS, SUPERSEDED_PROMPTS, Store
 from flowwriter.domain import Action, Provider, PRESETS, PROMPT_ACTION, REPHRASE_PROMPT
 
 
@@ -250,4 +250,16 @@ def test_untouched_defaults_get_the_better_wording_and_edited_ones_stay(tmp_path
         assert prompts["Rephrase"] == REPHRASE_PROMPT
         assert prompts["Concise"] == dict(PRESETS)["Concise"]
         assert prompts["Summarize"] == ("My own summary" if version else dict(PRESETS)["Summarize"])
+        store.close()
+
+
+def test_a_replaced_built_in_instruction_is_upgraded_but_an_edited_one_stays(tmp_path):
+    action_id, earlier = SUPERSEDED_PROMPTS[0]
+    for saved, expected in ((earlier, dict(PRESETS)["Summarize"]), (earlier + " In French.", earlier + " In French.")):
+        store = Store(tmp_path / "app.sqlite", None)
+        with store.conn:
+            store.conn.execute("UPDATE actions SET prompt=? WHERE id=?", (saved, action_id))
+        store.close()
+        store = Store(tmp_path / "app.sqlite", None)
+        assert next(a for a in store.actions() if a.id == action_id).prompt == expected
         store.close()

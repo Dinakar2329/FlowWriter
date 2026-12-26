@@ -6,22 +6,20 @@ the blurred copy is kept, and it is dropped when the wheel closes.
 from __future__ import annotations
 
 import math
-import sys
 import time
 from typing import NamedTuple
 
 from PySide6.QtCore import QPoint, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush, QColor, QConicalGradient, QCursor, QFontMetricsF, QGuiApplication, QImage, QLinearGradient,
-    QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QRadialGradient,
+    QPainter, QPainterPath, QPainterPathStroker, QPen, QRadialGradient,
 )
-from PySide6.QtWidgets import QGraphicsBlurEffect, QGraphicsPixmapItem, QGraphicsScene, QWidget
+from PySide6.QtWidgets import QWidget
 
+from .glass import IMAGE, blurred, grab_screen, luminance
 from .icons import action_icon_name, icon
 from .theme import theme
 from .windows import wait_for_frame
-
-IMAGE = QImage.Format_ARGB32_Premultiplied
 
 
 class ActionSlice(NamedTuple):
@@ -44,57 +42,12 @@ def clamp_into(bounds: QRect, x: int, y: int, w: int, h: int, margin: int = 8) -
     return QPoint(max(min_x, min(x, max_x)), max(min_y, min(y, max_y)))
 
 
-def grab_screen(area: QRect) -> QImage | None:
-    """The screen inside `area`, in physical pixels, or None where reading it is not possible.
-
-    macOS is skipped: reading the screen there needs the Screen Recording permission.
-    """
-    screen = QGuiApplication.screenAt(area.center()) or QGuiApplication.primaryScreen()
-    if sys.platform == "darwin" or QGuiApplication.platformName() == "offscreen" or screen is None:
-        return None
-    corner = area.topLeft() - screen.geometry().topLeft()
-    image = screen.grabWindow(0, corner.x(), corner.y(), area.width(), area.height()).toImage()
-    if image.isNull():
-        return None
-    image.setDevicePixelRatio(1)
-    return image.convertToFormat(IMAGE)
-
-
-def blurred(image: QImage, radius: float) -> QImage:
-    """A soft blur. It works on a small copy, so it stays quick at any screen scale."""
-    shrink, pad = max(1, int(radius // 3)), int(radius * 2)
-    width, height = image.width(), image.height()
-    padded = QImage(width + 2 * pad, height + 2 * pad, IMAGE)
-    painter = QPainter(padded)
-    painter.drawImage(padded.rect(), image)         # stretched edges, so the border does not darken
-    painter.drawImage(pad, pad, image)
-    painter.end()
-    small = padded.scaled(padded.width() // shrink, padded.height() // shrink, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-    scene, item, effect = QGraphicsScene(), QGraphicsPixmapItem(QPixmap.fromImage(small)), QGraphicsBlurEffect()
-    effect.setBlurRadius(radius * 1.6 / shrink)
-    effect.setBlurHints(QGraphicsBlurEffect.QualityHint)
-    item.setGraphicsEffect(effect)
-    scene.addItem(item)
-    soft = QImage(small.size(), IMAGE)
-    soft.fill(0)
-    painter = QPainter(soft)
-    scene.render(painter, QRectF(soft.rect()), QRectF(small.rect()))
-    painter.end()
-    return soft.scaled(padded.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation).copy(pad, pad, width, height)
-
-
 def ring(center: QPointF, *radii: float) -> QPainterPath:
     path = QPainterPath()
     path.setFillRule(Qt.OddEvenFill)
     for radius in radii:
         path.addEllipse(center, radius, radius)
     return path
-
-
-def luminance(color: QColor) -> float:
-    def linear(value):
-        return value / 12.92 if value <= .03928 else ((value + .055) / 1.055) ** 2.4
-    return .2126 * linear(color.redF()) + .7152 * linear(color.greenF()) + .0722 * linear(color.blueF())
 
 
 class RadialMenuWindow(QWidget):

@@ -30,6 +30,8 @@ ICONS = {
     "bullets": "list-bullets", "friendly": "smiley", "expand": "arrows-out-simple", "executive": "file-text",
     "code": "code", "prompt": "terminal-window", "translate": "translate", "reply": "arrow-bend-up-left",
     "explain": "lightbulb", "custom": "pencil-simple",
+    # command window
+    "cursor": "cursor-text", "circle": "circle",
 }
 WEIGHTS = ("", "-bold", "-fill")
 OUT = Path(__file__).resolve().parents[1] / "flowwriter" / "phosphor_icons.py"

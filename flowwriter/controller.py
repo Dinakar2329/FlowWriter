@@ -1,4 +1,4 @@
-"""Coordinates the radial menu, model workers, dashboard, and history."""
+"""Coordinates the wheel, command window, result card, model workers, dashboard and history."""
 from __future__ import annotations
 import os
 import sys
@@ -11,16 +11,18 @@ from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from PySide6.QtGui import QAction
 from . import shortcuts
-from .domain import SelectionContext, Provider, DEFAULT_EXCLUDED_TITLES, normalized_base_url
+from .domain import SelectionContext, Provider, DEFAULT_EXCLUDED_TITLES, SUMMARIZE_PROMPT, normalized_base_url
 from .provider import ChatClient, ProviderError, RequestCancelled, MAX_INPUT_CHARS
-from .selection import SelectionBridge
+from .selection import ClipboardError, SelectionBridge
 from .radial import RadialMenuWindow
 from .overlay import PreviewPopupCard
+from .command import CommandWindow, tidy_summary
 from .dashboard import MainWindow
 from .icons import app_icon
 
 _AUTO = object()
 KEEP_ALIVE_INTERVAL_MS = 120_000
+COMMAND_COPY_WAIT = 0.5   # seconds to look for selected text; the window opens without it after that
 SLOW_REPLY_MS = 6_000   # a loaded model starts within about a second
 
 
@@ -83,6 +85,7 @@ class PynputHotkey:
 
 class Controller(QObject):
     show_wheel = Signal()
+    show_command = Signal()
     escape_pressed = Signal()
 
     def __init__(self, app: QApplication, store, vault, *, client=None, selection=_AUTO, start_hooks=True):
@@ -93,6 +96,8 @@ class Controller(QObject):
         self.radial = RadialMenuWindow()
         self.radial.set_actions(store.actions())
         self.card = PreviewPopupCard()
+        self.command = CommandWindow()
+        self.view = self.card            # where the current request is shown; both offer the same calls
         self.context: SelectionContext | None = None
         self.last_anchor = QPoint(400, 300)
         self.pending_action: tuple[str, str] | None = None
@@ -140,14 +145,19 @@ class Controller(QObject):
         self.worker_events.tested.connect(self.dashboard.test_finished)
         self.worker_events.keep_alive_finished.connect(self._on_keep_alive_finished)
         self.show_wheel.connect(self._on_selection_trigger)
+        self.show_command.connect(self._on_command_trigger)
         self.escape_pressed.connect(self.radial.hide)
         self.radial.action_selected.connect(self._run_from_selection)
         self.radial.custom_prompt_requested.connect(self._open_custom)
         self.card.custom_submitted.connect(lambda prompt: self._run_from_selection("Custom", prompt))
-        self.card.approved.connect(self._attempt_replace)
-        self.card.copied.connect(self._copy_result)
-        self.card.cancelled.connect(self._reject)
-        self.card.retry_requested.connect(self._retry)
+        self.card.full_view_requested.connect(self._open_full_view)
+        self.command.action_chosen.connect(lambda label, prompt: self._run_from_selection(label, prompt, self.command))
+        self.command.page_requested.connect(self.open_dashboard)
+        for view in (self.card, self.command):
+            view.approved.connect(self._attempt_replace)
+            view.copied.connect(self._copy_result)
+            view.cancelled.connect(self._reject)
+            view.retry_requested.connect(self._retry)
         self.dashboard.scratchpad_requested.connect(self._run_from_scratchpad)
         self.dashboard.action_changed.connect(lambda: self.radial.set_actions(self.store.actions()))
         self.dashboard.scratch_copied.connect(self._scratch_copied)
@@ -257,7 +267,7 @@ class Controller(QObject):
             self._hotkeys = None
         if not self.shortcuts.hotkey or self.selection is None:
             return ""
-        hook = self._make_hotkey(self.shortcuts.hotkey, lambda: self.show_wheel.emit())
+        hook = self._make_hotkey(self.shortcuts.hotkey, lambda: self.show_command.emit())
         error = hook.start()
         if error:
             return error
@@ -281,18 +291,19 @@ class Controller(QObject):
         error = self._start_hotkey()
         self.dashboard.show_shortcut_status(error or self.shortcuts.describe(), not error)
 
-    def _on_selection_trigger(self):
-        if self._closed or self.selection is None:
-            return
-        # Do not launch the wheel while editing inside the dashboard or preview.
-        if self.dashboard.isActiveWindow() or self.card.isActiveWindow():
-            return
+    def _may_read_selection(self) -> bool:
+        """False where copying the selection is unwanted: our own windows, terminals and excluded apps."""
+        if self.selection is None or any(w.isActiveWindow() for w in (self.dashboard, self.card, self.command)):
+            return False
         if self.shortcuts.skip_special_windows and self.selection.native.is_special_window():
-            return
+            return False
         raw = self.store.get_pref("excluded_titles", DEFAULT_EXCLUDED_TITLES)
         excluded = [phrase.strip().casefold() for phrase in raw.split(",") if phrase.strip()]
         source_title = self.selection.native.source_name().casefold()
-        if any(phrase in source_title for phrase in excluded):
+        return not any(phrase in source_title for phrase in excluded)
+
+    def _on_selection_trigger(self):
+        if self._closed or not self._may_read_selection():
             return
         try:
             ctx = self.selection.capture()
@@ -302,18 +313,58 @@ class Controller(QObject):
             return
         self.cancel_current()
         self.card.hide()
+        self.command.hide()
         self.context = ctx
         self.last_anchor = QCursor.pos()
         self.radial.set_actions(self.store.actions())
         self.radial.pop_at_cursor()
 
+    def _on_command_trigger(self):
+        """The global key. The window opens with the selected text if there is any, and without it otherwise."""
+        if self._closed:
+            return
+        if self.command.isVisible():
+            if self.command.isActiveWindow():
+                self.command.dismiss()          # pressing the key again closes it
+            else:
+                self.command.raise_()
+                self.command.activateWindow()
+            return
+        ctx, note = None, ""
+        if self._may_read_selection():
+            try:
+                ctx = self.selection.capture(COMMAND_COPY_WAIT)
+            except Exception as exc:
+                note = str(exc) if isinstance(exc, ClipboardError) else "The selected text could not be read. Try again."
+        elif self.selection is not None and not self.dashboard.isActiveWindow():
+            note = "FlowWriter does not read text in this app. You can change that in Shortcuts and Privacy."
+        self.cancel_current()
+        self.radial.hide()
+        self.card.hide()
+        self.context = ctx
+        self.last_anchor = QCursor.pos()
+        self.command.set_context(ctx, self.store.actions(), self.store.active_profile().model, note)
+        self.command.show_list()
+
+    def _open_full_view(self):
+        text = self.card.result_text()
+        self.card.hide()
+        self.view = self.command
+        self.command.set_context(self.context, self.store.actions(), self.store.active_profile().model)
+        self.command.show_finished((self.pending_action or ("Custom", ""))[0], text, self.pending_text)
+
     def _open_custom(self):
         if self.context:
             self.card.show_custom_prompt_mode(self.last_anchor)
 
-    def _run_from_selection(self, label: str, instruction: str):
+    def _run_from_selection(self, label: str, instruction: str, view=None):
         if self.context is None:
             return
+        if view is None:        # from the wheel: a summary needs the room of the larger window
+            view = self.command if label.strip().casefold() == "summarize" else self.card
+            self.command.set_context(self.context, self.store.actions(), self.store.active_profile().model)
+        self.view = view
+        (self.card if view is self.command else self.command).hide()
         self._start_request(label, instruction, self.context.text, "selection")
 
     def _run_from_scratchpad(self, text: str, label: str, instruction: str):
@@ -340,7 +391,7 @@ class Controller(QObject):
         started = self.pending_start
         key = api_key_for(profile, self.vault)
         if mode == "selection":
-            self.card.show_loading(self.last_anchor, label)
+            self.view.show_loading(self.last_anchor, label)
         else:
             self.dashboard.scratch_state.setText("Connecting...")
             self.dashboard.scratch_result.clear()
@@ -390,7 +441,7 @@ class Controller(QObject):
         if not self.inflight:
             return
         if self.pending_mode == "selection":
-            self.card.show_slow()
+            self.view.show_slow()
         else:
             self.dashboard.scratch_slow()
 
@@ -399,7 +450,7 @@ class Controller(QObject):
             return
         self._slow_timer.stop()
         if self.pending_mode == "selection":
-            self.card.show_thinking()
+            self.view.show_thinking()
         else:
             self.dashboard.scratch_thinking()
 
@@ -409,18 +460,20 @@ class Controller(QObject):
         self._slow_timer.stop()
         self.pending_output = chunk
         if self.pending_mode == "selection":
-            self.card.show_stream(chunk)
+            self.view.show_stream(chunk)
         else:
             self.dashboard.scratch_progress(chunk)
 
     def _on_success(self, rid: int, output: str, latency_ms: int):
         if rid != self.request_id or self.cancel_event.is_set():
             return
-        self.pending_output = output
         self.inflight = False
         self._slow_timer.stop()
         profile = self.pending_profile or self.store.active_profile()
         action, instruction = self.pending_action or ("Custom", "")
+        if instruction.strip() == SUMMARIZE_PROMPT:
+            output = tidy_summary(output)
+        self.pending_output = output
         self.pending_history_id = self.store.log_action(
             action, source_app=(self.context.app_name if self.pending_mode == "selection" and self.context else "Scratchpad"),
             provider_name=profile.name, model=profile.model, instruction=instruction,
@@ -428,7 +481,7 @@ class Controller(QObject):
             latency_ms=latency_ms,
         )
         if self.pending_mode == "selection":
-            self.card.show_result(output, self.pending_text, latency_ms)
+            self.view.show_result(output, self.pending_text, latency_ms)
             self.dashboard.refresh()
         else:
             self.dashboard.scratch_complete(output)  # refreshes the dashboard itself
@@ -447,13 +500,13 @@ class Controller(QObject):
             input_text=self.pending_text[:MAX_INPUT_CHARS], output_text="", status="failed", error_type=error_code,
         )
         if self.pending_mode == "selection":
-            self.card.show_error(message)
+            self.view.show_error(message)
         else:
             self.dashboard.scratch_error(message)
         self.dashboard.refresh()
 
     def _reject(self):
-        self.store.update_history(self.pending_history_id, "rejected", self.card.preview_box.toPlainText() if self.pending_output else None)
+        self.store.update_history(self.pending_history_id, "rejected", self.view.result_text() if self.pending_output else None)
         self.cancel_current()
         self.dashboard.refresh()
 
@@ -470,10 +523,10 @@ class Controller(QObject):
 
     def _attempt_replace(self, new_text: str):
         if self.pending_mode != "selection" or self.context is None or self.selection is None:
-            self.card.show_replace_failed()
+            self.view.show_replace_failed()
             return
-        # The popover may hold focus. Hide before trying to restore target.
-        self.card.hide()
+        # The result window may hold focus. Hide before trying to restore target.
+        self.view.hide()
         QApplication.processEvents()
         ok = False
         try:
@@ -485,8 +538,8 @@ class Controller(QObject):
             self.cancel_current()
             self.dashboard.refresh()
         else:
-            self.card.show_result(new_text, self.pending_text)
-            self.card.show_replace_failed(
+            self.view.show_result(new_text, self.pending_text)
+            self.view.show_replace_failed(
                 getattr(self.selection, "last_failure", ""),
                 retry=getattr(self.selection, "can_retry", False),
             )
@@ -495,7 +548,7 @@ class Controller(QObject):
         if self.pending_action:
             # Asking again for a finished result: file that one as discarded, and let the model vary its wording.
             again = self.pending_history_id is not None or bool(self.pending_output)
-            self.store.update_history(self.pending_history_id, "rejected", self.card.preview_box.toPlainText())
+            self.store.update_history(self.pending_history_id, "rejected", self.view.result_text())
             self._start_request(*self.pending_action, self.pending_text, self.pending_mode, vary=again)
 
     def _test_provider(self, profile: Provider, key: str):
@@ -600,6 +653,7 @@ class Controller(QObject):
                     pass
         self.radial.hide()
         self.card.hide()
+        self.command.hide()
         self.tray.hide()
         self.store.close()
 

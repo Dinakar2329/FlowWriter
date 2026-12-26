@@ -9,8 +9,11 @@ def smoke_test(app):
     """Exercise bundled UI imports using disposable data, without OS hooks or keys."""
     from tempfile import TemporaryDirectory
     from cryptography.fernet import Fernet
-    from PySide6.QtCore import QEvent
+    from PySide6.QtCore import QEvent, QPoint
+    from .command import CommandWindow
     from .dashboard import MainWindow
+    from .overlay import PreviewPopupCard
+    from .radial import RadialMenuWindow
     from .storage import Store
 
     class NoSecrets:
@@ -20,6 +23,7 @@ def smoke_test(app):
     with TemporaryDirectory(prefix="flowwriter-smoke-") as temporary:
         store = Store(Path(temporary) / "smoke.db", Fernet(Fernet.generate_key()))
         window = MainWindow(store, NoSecrets())
+        wheel, card, command = RadialMenuWindow(), PreviewPopupCard(), CommandWindow()
         try:
             window.show()
             for index in range(len(window.page_names)):
@@ -27,10 +31,18 @@ def smoke_test(app):
                 app.processEvents()
                 if window.grab().isNull():
                     return 1
-            return 0
+            wheel.set_actions(store.actions())
+            command.set_context(None, store.actions())
+            command.show_list()
+            for view in (card, command):
+                view.show_loading(QPoint(), "Summarize")
+                view.show_result("In short: It works.\n\nNeeded:\n- Nothing more.", "It works.", 100)
+            app.processEvents()
+            return int(any(widget.grab().isNull() for widget in (wheel, card, command)))
         finally:
-            window.hide()
-            window.deleteLater()
+            for widget in (window, wheel, card, command):
+                widget.hide()
+                widget.deleteLater()
             app.sendPostedEvents(None, QEvent.DeferredDelete)
             store.close()
 

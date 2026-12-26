@@ -16,6 +16,7 @@ An open-source, local-first desktop writing assistant. Hold a key and drag-selec
 
 ## Features
 
+- **Command window** on a global key: find any action by name, or type your own instruction.
 - **Radial action wheel** on any selected text. Two faces of up to 8 actions each, with a custom prompt in the centre.
 - **Prompt action** on the front face that turns a rough idea into a structured prompt (Role, Task, Context, Requirements, Output format). The default wheel has six slices per face.
 - **Any model.** Works with any OpenAI-compatible `/chat/completions` endpoint: Ollama, LM Studio, vLLM or a hosted API. The model name is never hard-coded. Streaming and reasoning models are supported.
@@ -76,9 +77,9 @@ Closing the dashboard leaves FlowWriter in the system tray. Launch it again or c
 
 ## How to use it
 
-1. Select text in any app while holding **Ctrl** (**Cmd** on a Mac), or select it and press **Ctrl + Alt + Space**.
-2. Pick an action on the wheel. Scroll to flip to the other face. Click the centre to type your own instruction.
-3. Review the result, edit it if you like, then **Approve and replace**, **Copy result** or **Discard**.
+1. Select text in any app while holding **Ctrl** (**Cmd** on a Mac) to open the wheel. Pick an action, scroll to flip to the other face, or click the centre to type your own instruction.
+2. Or press **Ctrl + Alt + Space** to open the command window. Type to find an action or a page, or type an instruction to run on the selected text. **Enter** runs it and **Esc** closes the window.
+3. Review the result, edit it if you like, then choose **Replace** or **Copy**. Summaries open in the larger window, with requests first.
 
 Change the keys on the **Shortcuts** page. On Windows, terminals, file managers and password-manager windows are skipped by default.
 
