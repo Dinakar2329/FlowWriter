@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowwriter-studio"
-version = "0.10.0"
+version = "0.10.1"
 description = "Select text in any app and rewrite it with any AI model. Open-source, local-first desktop writing assistant."
 readme = "README.md"
 license = { text = "MIT" }

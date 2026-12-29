@@ -1,4 +1,4 @@
-# Platform matrix (v0.10.0)
+# Platform matrix (v0.10.1)
 
 | Capability | Windows | macOS | Linux X11 | Linux Wayland |
 |---|---|---|---|---|

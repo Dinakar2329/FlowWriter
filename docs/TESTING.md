@@ -17,6 +17,7 @@ Covered:
 - Real HTTP E2E against a localhost mock server (no paid API calls).
 - Offscreen dashboard navigation, transformation submission, clipboard actions, history search/filter/favorite/reuse, privacy summaries and empty states (only if PySide6 installed).
 - Layout bounds for all ten screens at 920×620, 1360×880 and 1920×1080; scalable vector icon rendering at 1×/2×; preview footer bounds, edited-output copying and replacement-failure controls.
+- `tests/test_rephrase.py`: how a message is split and put back together, lines that are copied exactly, long texts, and stopping between two parts.
 - `tests/test_reply.py`: finding questions and names in a message, very long and odd text, drafts with and without a note, refused number changes, and the card from the wheel to the clipboard.
 - `tests/test_markup.py`: lists, tables, code and signs that are not marks, what a copy holds, and an answer that grows.
 - `tests/test_chat.py`: what is sent and left out in a long chat, saving and encryption, private mode during a chat, stop, try again, failure, quitting during an answer, a chat and Rephrase at the same time, folding and closing the side panel, the list-only view, and layout checks in both themes and three fonts.

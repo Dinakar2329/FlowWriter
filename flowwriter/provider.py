@@ -20,7 +20,8 @@ import httpx
 import ipaddress
 from urllib.parse import urlsplit
 from .chat import LARGE_WINDOW, SMALL_WINDOW, count_tokens
-from .domain import Provider, SYSTEM_RULE, WORKED_EXAMPLES, normalized_base_url, permits_key_transport
+from . import rephrase
+from .domain import Provider, REPHRASE_PROMPT, SYSTEM_RULE, WORKED_EXAMPLES, normalized_base_url, permits_key_transport
 
 MAX_INPUT_CHARS = 50_000        # selected text sent to the model
 MAX_OUTPUT_CHARS = 1_000_000    # visible reply text
@@ -125,6 +126,17 @@ class _BoundaryFilter:
     def flush(self) -> str:
         out, self.buf = self.UNFINISHED.sub("", self.buf), ""
         return out
+
+
+_MONEY = re.compile(r"[$€£₹]|\b(?:dollars?|bucks?|euros?|pounds?|rupees?|usd|eur|gbp|inr|rs)\b", re.I)
+_ADDED_SIGN = re.compile(r"[$€£₹]\s?(?=\d|\Z)")
+
+
+def _without_added_currency(source: str) -> Callable[[str], str]:
+    """Small models turn "paid 700" into "paid $700". If the text names no currency, take the sign out again."""
+    if _MONEY.search(source):
+        return lambda text: text
+    return lambda text: _ADDED_SIGN.sub("", text)
 
 
 def _wake_blocked_reads(client) -> None:
@@ -324,16 +336,44 @@ class ChatClient:
         `on_cut` is called when part of the text or of the result was probably lost for lack of room.
         """
         payload = self._body(instruction, selected_text, profile.model, profile.stream)
+        if instruction.strip() == REPHRASE_PROMPT:
+            return self._rephrase(profile, key, selected_text, on_delta, cancel, on_thinking, vary, on_cut)
         if vary:
             payload["temperature"] = VARIED_TEMPERATURE
         result = self._send(profile, key, payload, selected_text, on_delta, cancel, on_thinking, on_cut)
+        self._warn_if_cut(profile, key, payload, cancel, on_cut)
+        return result
+
+    def _rephrase(self, profile, key, source, on_delta, cancel, on_thinking, vary, on_cut) -> str:
+        """One paragraph after another; see `rephrase`. The result grows on screen as with a single request."""
+        fix, done, largest = _without_added_currency(source), "", None
+        for piece in rephrase.pieces(source):
+            done += piece.gap
+            if not piece.send:
+                done += piece.text
+                if on_delta:
+                    on_delta(done)
+                continue
+            if cancel and cancel.is_set():
+                raise RequestCancelled()
+            payload = self._body(REPHRASE_PROMPT, piece.text, profile.model, profile.stream)
+            if vary:
+                payload["temperature"] = VARIED_TEMPERATURE
+            show = (lambda text, before=done: on_delta(before + fix(text))) if on_delta else None
+            done += fix(self._send(profile, key, payload, piece.text, show, cancel, on_thinking, on_cut))
+            if largest is None or len(piece.text) > len(largest["messages"][-1]["content"]):
+                largest = payload
+        if largest:
+            self._warn_if_cut(profile, key, largest, cancel, on_cut)
+        return done
+
+    def _warn_if_cut(self, profile, key, payload, cancel, on_cut) -> None:
         # A server drops the beginning of a request that is too long without saying so. Asking for its limit
         # afterwards is right even when this request had to load the model. Short texts always fit.
         if on_cut and not (cancel and cancel.is_set()):
             size = sum(count_tokens(m["content"]) for m in payload["messages"])
             if size > SMALL_WINDOW // 2 and size > self.context_window(profile, key):
                 on_cut()
-        return result
 
     def chat(
         self, profile: Provider, key: str, messages: list[dict],

@@ -3,7 +3,7 @@ import threading
 import httpx
 import pytest
 from flowwriter import provider
-from flowwriter.domain import Provider, REPHRASE_PROMPT, normalized_base_url, permits_key_transport
+from flowwriter.domain import Provider, REPHRASE_PROMPT, WORKED_EXAMPLES, normalized_base_url, permits_key_transport
 from flowwriter.provider import ChatClient, ProviderError, RequestCancelled, _BoundaryFilter
 
 P = Provider("t", "Test", "http://localhost:11434/v1", "any-model", False)
@@ -107,10 +107,23 @@ def test_rephrase_sends_example_turns_and_no_boundary_to_echo():
     client.generate(P, "", REPHRASE_PROMPT, "i has a question")
     messages = seen[0]["messages"]
     assert messages[0] == {"role": "system", "content": REPHRASE_PROMPT}
-    assert [m["role"] for m in messages[1:]] == ["user", "assistant"] * 5 + ["user"]
+    assert [m["role"] for m in messages[1:]] == ["user", "assistant"] * len(WORKED_EXAMPLES[REPHRASE_PROMPT].pairs) + ["user"]
     assert messages[-1]["content"].endswith("\ni has a question")
     assert "source_text" not in json.dumps(messages)
     assert seen[0]["temperature"] == provider.TEMPERATURE
+
+
+@pytest.mark.parametrize("instruction, source, answer, shown", [
+    (REPHRASE_PROMPT, "we paid 700", "We paid $700.", "We paid 700."),
+    (REPHRASE_PROMPT, "diffrence of 1200", "A difference of € 1,200.", "A difference of 1,200."),
+    (REPHRASE_PROMPT, "we paid $700", "We paid $700.", "We paid $700."),
+    (REPHRASE_PROMPT, "we paid 700 dollars", "We paid $700.", "We paid $700."),
+    ("Write it as a price", "700", "$700", "$700"),
+])
+def test_rephrase_takes_out_a_currency_sign_that_the_text_does_not_have(instruction, source, answer, shown):
+    client, seen = ChatClient(httpx.MockTransport(lambda r: _reply(answer))), []
+    assert client.generate(P, "", instruction, source, seen.append) == shown
+    assert seen[-1] == shown
 
 
 def test_an_edited_rephrase_instruction_is_sent_without_our_examples():

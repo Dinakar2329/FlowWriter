@@ -1,3 +1,22 @@
+# FlowWriter Studio v0.10.1
+
+A better Rephrase. This version also contains everything listed under v0.10.0 in `RELEASE_NOTES.md`.
+
+## Better
+
+- **Rephrase** now writes the way a fluent colleague would. It works out misspelled words from the rest of the message, joins broken sentences and starts a new paragraph for a new topic. To correct only the grammar and keep your own words, use **Fix Grammar**.
+- **Longer messages** are rewritten one paragraph at a time, so a small model loses fewer points and no longer adds a sign-off of its own.
+- **Lines such as `Query: ...`, `Listing: ...` and links** are copied exactly.
+
+## Fixed
+
+- Rephrase could add a currency sign to a plain number.
+
+## Good to know
+
+- A small local model can still misread a typo or change a detail. Read the result before you use it, above all who does what.
+- A Rephrase instruction you edited yourself is kept. To get the new one, open Rephrase on the Actions page and choose **Use tested instruction**. Yours can be restored.
+
 # FlowWriter Studio v0.10.0
 
 A new look, a chat with your own model, guided replies, and much better results from small local models.

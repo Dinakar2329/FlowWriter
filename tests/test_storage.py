@@ -254,8 +254,11 @@ def test_untouched_defaults_get_the_better_wording_and_edited_ones_stay(tmp_path
 
 
 def test_a_replaced_built_in_instruction_is_upgraded_but_an_edited_one_stays(tmp_path):
-    action_id, earlier = SUPERSEDED_PROMPTS[0]
-    for saved, expected in ((earlier, dict(PRESETS)["Summarize"]), (earlier + " In French.", earlier + " In French.")):
+    latest = {f"built-in-{index}": prompt for index, (_, prompt) in enumerate(PRESETS)}
+    cases = [(i, saved, expected) for i, old in SUPERSEDED_PROMPTS
+             for saved, expected in ((old, latest[i]), (old + " In French.", old + " In French."))]
+    assert {i for i, *_ in cases} == {"built-in-0", "built-in-1"}
+    for action_id, saved, expected in cases:
         store = Store(tmp_path / "app.sqlite", None)
         with store.conn:
             store.conn.execute("UPDATE actions SET prompt=? WHERE id=?", (saved, action_id))

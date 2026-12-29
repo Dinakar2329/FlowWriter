@@ -17,7 +17,7 @@ When the model finishes, you may revise the text before choosing:
 
 ## Long texts
 
-If a text or its result does not fit in the model's memory, the result shows a warning and the button says **Replace anyway**. With the usual 4,096 tokens this starts at roughly 6,000 to 8,000 characters for Rephrase, which has to write everything again. Compare the result with your text, select a shorter part, or raise the limit on the server (see Chat below).
+If a text or its result does not fit in the model's memory, the result shows a warning and the button says **Replace anyway**. With the usual 4,096 tokens this starts at roughly 6,000 to 8,000 characters for actions that write everything again, such as Improve. Rephrase sends a longer message in parts, so it gets there much later. Compare the result with your text, select a shorter part, or raise the limit on the server (see Chat below).
 
 ## Reply
 
@@ -104,8 +104,8 @@ The GitHub Actions workflow tests and builds the app on Windows, macOS and Linux
 To publish a release, write its notes as the first section of `RELEASE_NOTES.md`, set the version in `pyproject.toml` and `flowwriter/__init__.py`, and push a version tag:
 
 ```bash
-git tag v0.10.0
-git push origin v0.10.0
+git tag v0.10.1
+git push origin v0.10.1
 ```
 
 When all three builds pass, the workflow creates a **pre-release** with the three zip files attached (`FlowWriterStudio-Windows.zip`, `-macOS.zip`, `-Linux.zip`). The builds are unsigned, so Windows may show a SmartScreen warning. The first section of `RELEASE_NOTES.md` becomes the text of the release.
