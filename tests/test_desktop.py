@@ -98,6 +98,9 @@ def test_second_launch_reopens_the_existing_dashboard(tmp_path):
                 assert not self.dashboard.isVisible()
                 (data_directory() / "hidden").touch()
 
+            def _on_macos_activate(self, state):
+                pass            # macOS activates the app by itself, which would look like the second launch
+
             def open_dashboard(self, page=None):
                 super().open_dashboard(page)
                 assert self.dashboard.isVisible() and self.dashboard.pages.currentIndex() == 2
